@@ -134,6 +134,14 @@ int32_t rt_whole_steps(uint64_t key, float step) {
     return slot[i].whole;
 }
 
+// The battle ring's timer counting down (tools/patches.py RING_COUNTDOWN: 0x70008da79c, the timer object's +0x220,
+// in 1/60 s): its whole steps, or none while the Cheats tab's Infinite ring time is on - the timer stands still where
+// the battle set it (and the steps still add up, so it goes on evenly when the cheat is turned off).
+int32_t rt_ring_countdown(uint64_t key, float step) {
+    int32_t n = rt_whole_steps(key, step);
+    return g_settings.cheat_inf_ring_time ? 0 : n;
+}
+
 // Changes to the game's own files as it opens them (services/fs.c builtin_file_changes): none
 int rt_file_changes(const char *path, const RtWordChange **out) { (void)path, (void)out; return 0; }
 

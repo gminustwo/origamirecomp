@@ -842,6 +842,9 @@ static void tab_cheats_origami(void) {  // (runtime/hle/game.c cheats_frame)
     if (opt_toggle("Infinite confetti", &g_settings.cheat_inf_confetti, false,
                    "The confetti bag stays full: throwing confetti to fill holes doesn't empty it."))
         settings_save();
+    if (opt_toggle("Infinite ring time", &g_settings.cheat_inf_ring_time, false,
+                   "In battle, the ring's timer stands still: take as long as you like to line enemies up."))
+        settings_save();
     cheat_files_section();
     opt_end();
 }

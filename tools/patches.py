@@ -56,6 +56,9 @@ WHOLE_STEP_SITES = {
 }
 
 
+# The ring timer counting down goes through rt_ring_countdown instead: the same, but none while the Cheats tab's
+# Infinite ring time is on (the timer stands still).
+RING_COUNTDOWN = 0x70008da79c
 
 
 def _whole_step(gen, a):
@@ -63,7 +66,7 @@ def _whole_step(gen, a):
     # (the instructions must be the ones described: `fcvtzs wD, sS` here, `ldr sS, [xB, #off]` before it)
     assert gen.word(a) == 0x1e380000 | s << 5 | d, f'{a:#x}: not fcvtzs w{d}, s{s}'
     assert gen.word(a - 4) == 0xbd400000 | (off // 4) << 10 | b << 5 | s, f'{a - 4:#x}: not ldr s{s}, [x{b}, #{off:#x}]'
-    fn = 'rt_whole_steps'
+    fn = 'rt_ring_countdown' if a == RING_COUNTDOWN else 'rt_whole_steps'
     return (f'{{ extern int32_t {fn}(uint64_t, float); '
             f'c->x[{d}] = (uint32_t){fn}(c->x[{b}] + {off:#x}ull, VSF32({s})); }}')
 
