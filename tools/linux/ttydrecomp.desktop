@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TTYDRecomp
+Comment=Metroid Prime Remastered, recompiled (bring your own game files)
+Exec=ttydrecomp
+Icon=ttydrecomp
+Categories=Game;
+Terminal=false

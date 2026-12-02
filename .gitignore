@@ -1,0 +1,38 @@
+# your own game files and what's made from them (building from source puts them here)
+input/
+extracted/
+generated/
+generated-*/
+# Nintendo fonts (users import their own; only the README ships)
+/fonts/*
+!/fonts/README.md
+# build output, caches, saves, settings and logs
+build/
+/cache/
+save/
+/mods/
+/user/
+/logs/
+/ttydrecomp.ini
+/build_*.log
+# tools and Python environments (machine-specific)
+tools/venv/
+venv/
+.venv/
+__pycache__/
+.DS_Store
+
+# the game's files, dumps, captures and notes made from them
+/private/
+*.nsp
+*.xci
+*.nca
+
+# Android: Gradle caches, the SDK path file (tools/android/apk.sh), Android Studio's project files
+android/.gradle/
+android/local.properties
+android/.idea/
+android/.kotlin/
+*.iml
+tools/android/*.log
+tools/android/logcat.txt
