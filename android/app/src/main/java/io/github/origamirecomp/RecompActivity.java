@@ -1,4 +1,4 @@
-package io.github.ttydrecomp;
+package io.github.origamirecomp;
 
 import org.libsdl.app.SDLActivity;
 

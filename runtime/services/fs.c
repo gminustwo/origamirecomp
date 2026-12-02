@@ -608,6 +608,8 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             if (path && path != last) {
                 last = path;
                 if (getenv("LARECOMP_LOG_FILES")) LOG("[fs] read %s\n", path);
+                extern void game_romfs_read(const char *path);  // runtime/hle/game.c: where the player is
+                game_romfs_read(path);
             }
         }
         static uint64_t reads, bytes;

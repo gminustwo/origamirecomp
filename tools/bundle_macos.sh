@@ -1,18 +1,18 @@
 #!/bin/bash
-# make app: build/TTYDRecomp.app from <exe> (default build/mac15/ttydrecomp). Contents/MacOS: the executable;
+# make app: build/OrigamiRecomp.app from <exe> (default build/mac15/origamirecomp). Contents/MacOS: the executable;
 # Contents/Frameworks: every non-system dylib it loads (SDL3, FFmpeg, the Vulkan loader, shaderc; from build/deps, else
 # Homebrew), load paths rewritten to @rpath, and MoltenVK, which the loader opens through its ICD file
 # (Contents/Resources/vulkan/icd.d, where the loader looks inside an app bundle; runtime/nvn/vulkan/device.c also
 # points it there); Contents/Resources: the icon and what the start screen builds the game code with on the player's
-# machine (runtime/gamebuild.c): the generator helper (build/helper/ttydgen), the compiler (build/zig, tools/fetch_zig.sh)
+# machine (runtime/gamebuild.c): the generator helper (build/helper/origamigen), the compiler (build/zig, tools/fetch_zig.sh)
 # and the headers the code is compiled against (gamelib-src/). Ad-hoc signed. No game files, game code or fonts: the
 # app keeps those in ~/Library/Application Support/<bundle id> (runtime/paths.h).
 # MACOS_MIN=<x.y>: LSMinimumSystemVersion, and every Mach-O inside must be built for it or older (else it fails and
 # lists them); without it the newest minimum found inside is used.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-EXE=${1:-build/mac15/ttydrecomp}
-APP="build/TTYDRecomp.app"
+EXE=${1:-build/mac15/origamirecomp}
+APP="build/OrigamiRecomp.app"
 DEPS=$PWD/build/deps
 BUNDLE_ID=$(sed -n 's/^#define RT_BUNDLE_ID "\(.*\)"/\1/p' runtime/paths.h)
 VERSION=$(sed -n 's/^#define LARECOMP_VERSION "\(.*\)"/\1/p' runtime/ui/launcher.mm)
@@ -21,10 +21,10 @@ case "$VERSION" in
     beta_*) VERSION="0.9.${VERSION#beta_}" ;;
     v*) VERSION="${VERSION#v}" ;;
 esac
-GEN_HELPER=build/helper/ttydgen
+GEN_HELPER=build/helper/origamigen
 ZIG=build/zig
 [ -x "$EXE" ] || { echo "no $EXE"; exit 1; }
-[ -x "$GEN_HELPER/ttydgen" ] || { echo "no $GEN_HELPER (make gen-helper)"; exit 1; }
+[ -x "$GEN_HELPER/origamigen" ] || { echo "no $GEN_HELPER (make gen-helper)"; exit 1; }
 [ -x "$ZIG/zig" ] || { echo "no $ZIG (tools/fetch_zig.sh)"; exit 1; }
 # the app must hold no game code: that's built on the player's machine (grep without -q: with pipefail, nm cut off
 # early would hide a match)
@@ -33,9 +33,9 @@ if nm "$EXE" | grep ' _f_70' >/dev/null; then echo "$EXE has game code linked in
 rm -rf "$APP"
 C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Frameworks" "$C/Resources"
-cp "$EXE" "$C/MacOS/ttydrecomp"
-strip -S "$C/MacOS/ttydrecomp"  # (debug-map entries only: the symbols crash reports name functions by stay)
-cp -R "$GEN_HELPER" "$C/Resources/ttydgen"
+cp "$EXE" "$C/MacOS/origamirecomp"
+strip -S "$C/MacOS/origamirecomp"  # (debug-map entries only: the symbols crash reports name functions by stay)
+cp -R "$GEN_HELPER" "$C/Resources/origamigen"
 cp -R "$ZIG" "$C/Resources/zig"
 mkdir "$C/Resources/gamelib-src"
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h tools/gamelib_entry.c runtime/hle/hle_symbols.txt \
@@ -79,7 +79,7 @@ find_dep() {  # dep as referenced by (the original of) $2 -> a real file
 }
 deps_of() { otool -L "$1" | tail -n +2 | awk '{print $1}' | grep -v "^$(otool -D "$1" | tail -n +2 | head -1)\$" || true; }
 origin() { local s; s="$(dirname "$1")/.$(basename "$1").src"; if [ -f "$s" ]; then cat "$s"; else echo "$1"; fi; }
-queue="$C/MacOS/ttydrecomp"
+queue="$C/MacOS/origamirecomp"
 copied=" "
 while [ -n "$queue" ]; do
     f=${queue%%|*}; [ "$queue" = "$f" ] && queue= || queue=${queue#*|}
@@ -100,8 +100,8 @@ while [ -n "$queue" ]; do
 done
 rm -f "$C/Frameworks"/.*.src
 rpaths() { otool -l "$1" | awk '/LC_RPATH/ {getline; getline; print $2}'; }
-for r in $(rpaths "$C/MacOS/ttydrecomp"); do install_name_tool -delete_rpath "$r" "$C/MacOS/ttydrecomp"; done
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$C/MacOS/ttydrecomp"
+for r in $(rpaths "$C/MacOS/origamirecomp"); do install_name_tool -delete_rpath "$r" "$C/MacOS/origamirecomp"; done
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$C/MacOS/origamirecomp"
 for f in "$C/Frameworks"/*.dylib; do  # (their own build rpaths, if any: point them at the bundle instead)
     for r in $(rpaths "$f"); do install_name_tool -delete_rpath "$r" "$f"; done
     install_name_tool -add_rpath "@loader_path" "$f" 2>/dev/null || true
@@ -130,10 +130,10 @@ cat > "$C/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleExecutable</key><string>ttydrecomp</string>
+    <key>CFBundleExecutable</key><string>origamirecomp</string>
     <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-    <key>CFBundleName</key><string>TTYDRecomp</string>
-    <key>CFBundleDisplayName</key><string>TTYDRecomp</string>
+    <key>CFBundleName</key><string>OrigamiRecomp</string>
+    <key>CFBundleDisplayName</key><string>OrigamiRecomp</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -150,8 +150,8 @@ printf 'APPL????' > "$C/PkgInfo"
 
 # ---- ad-hoc signature (Apple Silicon refuses to run unsigned code; the rewrites above invalidated the originals):
 # every Mach-O inside first, then the bundle
-while read -r f; do [ "$f" = "$C/MacOS/ttydrecomp" ] || codesign -f -s - "$f" 2>/dev/null; done < <(machos)
+while read -r f; do [ "$f" = "$C/MacOS/origamirecomp" ] || codesign -f -s - "$f" 2>/dev/null; done < <(machos)
 codesign -f -s - "$APP"
 codesign --verify --strict "$APP"
-if find "$APP" -name 'ttydgame*' | grep . >/dev/null; then echo "game code inside $APP"; exit 1; fi
+if find "$APP" -name 'origamigame*' | grep . >/dev/null; then echo "game code inside $APP"; exit 1; fi
 echo "$APP: $(du -sh "$APP" | cut -f1), $(ls "$C/Frameworks" | wc -l | tr -d ' ') dylibs, macOS $MIN+"

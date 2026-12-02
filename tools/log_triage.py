@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Log triage for GitHub issues: a short summary of the ttydrecomp.log files attached to an issue.
+"""Log triage for GitHub issues: a short summary of the origamirecomp.log files attached to an issue.
 
 .github/workflows/log_triage.yml runs it when an issue is opened / edited or a comment is added. It reads the issue
 and its comments through the GitHub API, downloads the attached logs (github.com/user-attachments/files/... links, or
-the gist.githubusercontent.com/.../raw/... file of a report sent from TTYDRecomp itself, whose file name starts with
-"ttydrecomp", at most MAX_BYTES each), and keeps ONE bot comment per issue up to date
+the gist.githubusercontent.com/.../raw/... file of a report sent from OrigamiRecomp itself, whose file name starts with
+"origamirecomp", at most MAX_BYTES each), and keeps ONE bot comment per issue up to date
 with a summary of the newest logs, plus a "log: crash" / "log: device-lost" / "log: ok" label for the newest one.
 
 Everything in an issue and in a log is untrusted data: it is only ever parsed here, never run or handed to a shell.
@@ -25,13 +25,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-MARKER = "<!-- ttydrecomp-log-triage -->"
+MARKER = "<!-- origamirecomp-log-triage -->"
 MAX_BYTES = 20 * 1024 * 1024  # per log
 MAX_LOGS = 3                  # newest logs summarized per comment
 LABELS = {"crash": ("log: crash", "b60205", "Newest attached log ends in a crash or hang"),
           "device-lost": ("log: device-lost", "d93f0b", "Newest attached log ends with the GPU device lost"),
           "ok": ("log: ok", "0e8a16", "Newest attached log ends with a clean exit")}
-# (and the logs TTYDRecomp's Report a bug tab sends: a secret gist's raw file, runtime/report.c)
+# (and the logs OrigamiRecomp's Report a bug tab sends: a secret gist's raw file, runtime/report.c)
 ATTACH_RE = re.compile(r"https://github\.com/user-attachments/files/\d+/[A-Za-z0-9._%+-]+"
                        r"|https://gist\.githubusercontent\.com/[A-Za-z0-9-]+/[0-9a-f]{20,40}/raw/(?:[0-9a-f]{40}/)?[A-Za-z0-9._%+-]+")
 REDIRECT_HOSTS = ("objects.githubusercontent.com",)  # (where github.com/user-attachments/files/... redirects)
@@ -92,7 +92,7 @@ def parse(text):
                        else "macOS" if p.startswith("/Users/") or "Library/Application Support" in p
                        else "Linux" if p.startswith("/") else None)
             # (the folder's name only for a log without a [version] line: a folder unpacked for one release often
-            # runs a later one after in-app updates - issue #50's "TTYDRecomp-v0.0.6-windows" ran v0.0.8)
+            # runs a later one after in-app updates - issue #50's "OrigamiRecomp-v0.0.6-windows" ran v0.0.8)
             m = BUILD_RE.search(p)
             if m and not r["build"]: r["build"] = m.group(1) + (f" ({m.group(2).lower()})" if m.group(2) else "")
         elif ln.startswith("ANDROID:"):
@@ -233,11 +233,11 @@ def summarize(r):
 def render(entries, total):
     """entries: newest first, (source description, parse result or error string)"""
     out = [MARKER,
-           "This is an automatic summary of the TTYDRecomp log files attached to this issue. It only reads the logs, "
+           "This is an automatic summary of the OrigamiRecomp log files attached to this issue. It only reads the logs, "
            "so a person will still look at the details.",
            "",
-           "For a new report, please attach `ttydrecomp.log` from the folder that holds TTYDRecomp's `save` folder (it "
-           "always holds the latest run; `ttydrecomp.previous.log` there is the run before)."]
+           "For a new report, please attach `origamirecomp.log` from the folder that holds OrigamiRecomp's `save` folder (it "
+           "always holds the latest run; `origamirecomp.previous.log` there is the run before)."]
     for k, (src, r) in enumerate(entries):
         out += ["", f"#### {'Newest log' if k == 0 else 'Earlier log'}: {src}"]
         out.append(summarize(r) if isinstance(r, dict) else f"- Could not read this log: {clean(r, 120)}")
@@ -256,7 +256,7 @@ class Api:
         url = path if path.startswith("https://") else f"https://api.github.com/repos/{self.repo}/{path}"
         req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json",
-                                              "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ttydrecomp-log-triage"})
+                                              "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "origamirecomp-log-triage"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = resp.read()
             link = resp.headers.get("Link", "")
@@ -284,7 +284,7 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
 def download(url):
     if not ATTACH_RE.fullmatch(url): raise ValueError("not a GitHub attachment or gist link")
     opener = urllib.request.build_opener(_Redirects)
-    req = urllib.request.Request(url, headers={"User-Agent": "ttydrecomp-log-triage"})  # (no token: public files)
+    req = urllib.request.Request(url, headers={"User-Agent": "origamirecomp-log-triage"})  # (no token: public files)
     with opener.open(req, timeout=60) as resp:
         if int(resp.headers.get("Content-Length") or 0) > MAX_BYTES: raise ValueError("log larger than 20 MB")
         data = resp.read(MAX_BYTES + 1)
@@ -293,11 +293,11 @@ def download(url):
 
 
 def attachments(text):
-    """ttydrecomp*.log / *.txt attachment links in a body, in order, without repeats"""
+    """origamirecomp*.log / *.txt attachment links in a body, in order, without repeats"""
     seen, out = set(), []
     for u in ATTACH_RE.findall(text or ""):
         name = urllib.parse.unquote(u.rsplit("/", 1)[1]).lower()
-        if name.startswith("ttydrecomp") and name.endswith((".log", ".txt")) and u not in seen:
+        if name.startswith("origamirecomp") and name.endswith((".log", ".txt")) and u not in seen:
             seen.add(u)
             out.append(u)
     return out
@@ -319,7 +319,7 @@ def run_issue():
             if MARKER in (c.get("body") or "") and c["user"]["login"] == "github-actions[bot]": mine = c
             continue
         found += [(u, f"comment from {c['created_at'][:10]}", c["html_url"]) for u in attachments(c.get("body"))]
-    if not found: print("no ttydrecomp log attached: nothing to do"); return
+    if not found: print("no origamirecomp log attached: nothing to do"); return
     newest = list(reversed(found))[:MAX_LOGS]
     entries = []
     for u, where, link in newest:

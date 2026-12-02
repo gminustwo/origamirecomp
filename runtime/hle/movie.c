@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../platform.h"
 #include "../settings.h"
 
 #define MOVIE_EOS 4u
@@ -545,11 +546,18 @@ static void dec_stop(Cpu *c) {
 
 static uint64_t n_acq_in, n_send, n_acq_out, n_get_out, n_rel_out, n_frames;
 static void movie_stats(void) {
-    static uint64_t last;
+    // (every 200 calls, at most once a second: Origami King's player polls the decoders thousands of times a second
+    // as a movie ends - 4600 lines in 4 s before this limit)
+    static uint64_t last, last_ns;
     uint64_t now = n_acq_in + n_send + n_acq_out + n_rel_out;
-    if (now / 200 != last / 200)
-        LOG("[movie] acq_in %llu send %llu frames %llu acq_out %llu get_out %llu rel_out %llu\n", n_acq_in, n_send,
-            n_frames, n_acq_out, n_get_out, n_rel_out);
+    if (now / 200 != last / 200) {
+        uint64_t t = plat_now_ns();
+        if (t - last_ns >= 1000000000ull) {
+            last_ns = t;
+            LOG("[movie] acq_in %llu send %llu frames %llu acq_out %llu get_out %llu rel_out %llu\n", n_acq_in, n_send,
+                n_frames, n_acq_out, n_get_out, n_rel_out);
+        }
+    }
     last = now;
 }
 

@@ -22,11 +22,11 @@
 #include "posix.h"
 
 // ---- log
-// The session log (runtime/log.c): user/logs/ttydrecomp_<date>_<time>.log in the data folder, the newest 10 kept,
-// whether TTYDRecomp was started from a desktop, Steam or a terminal (which still gets every line). The folder is
+// The session log (runtime/log.c): user/logs/origamirecomp_<date>_<time>.log in the data folder, the newest 10 kept,
+// whether OrigamiRecomp was started from a desktop, Steam or a terminal (which still gets every line). The folder is
 // chosen as runtime/paths.c does (rt_paths_init runs later): LARECOMP_DATA_ROOT, the program's own folder in dev mode
-// (the starting folder has extracted/), else data_dir. (Until 2026-11-29: ttydrecomp.log there, written only without
-// a terminal, and ttydrecomp.previous.log the run before - both join the others at the first start.)
+// (the starting folder has extracted/), else data_dir. (Until 2026-11-29: origamirecomp.log there, written only without
+// a terminal, and origamirecomp.previous.log the run before - both join the others at the first start.)
 const char *plat_log_path(void) { return log_path(); }
 
 void posix_log_to_file(const char *data_dir) {
@@ -50,7 +50,7 @@ void plat_fatal_notice(void) {
     const char *path = log_path();
     if (!path[0] || log_stderr_elsewhere()) return;  // (a terminal shows it)
     fflush(stderr);
-    char text[1200] = "TTYDRecomp stopped because of an error.";
+    char text[1200] = "OrigamiRecomp stopped because of an error.";
     FILE *f = fopen(path, "rb");
     if (f) {
         static char tail[16384];
@@ -66,11 +66,11 @@ void plat_fatal_notice(void) {
         if (line) {
             char *end = strchr(line, '\n');
             if (end) *end = 0;
-            snprintf(text, sizeof text, "TTYDRecomp stopped because of an error:\n\n%.600s", line);
+            snprintf(text, sizeof text, "OrigamiRecomp stopped because of an error:\n\n%.600s", line);
 #ifdef __linux__
             if (strstr(line, "Vulkan") || strstr(line, "VK_") || strstr(line, "vk")) {
                 size_t l = strlen(text);
-                snprintf(text + l, sizeof text - l, "\n\nTTYDRecomp needs a graphics driver with Vulkan 1.3 (Mesa "
+                snprintf(text + l, sizeof text - l, "\n\nOrigamiRecomp needs a graphics driver with Vulkan 1.3 (Mesa "
                          "RADV / ANV, or NVIDIA's): update your distribution's graphics drivers.");
             }
 #endif
@@ -78,7 +78,7 @@ void plat_fatal_notice(void) {
     }
     size_t l = strlen(text);
     snprintf(text + l, sizeof text - l, "\n\nDetails: %s", path);
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "TTYDRecomp", text, NULL);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OrigamiRecomp", text, NULL);
 }
 
 // ---- process

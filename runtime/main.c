@@ -166,10 +166,13 @@ static void boot(const char *root) {
     LOG("main thread: prio %d, stack 0x%x, system resource size 0x%llx\n", prio, stack_size,
         (unsigned long long)g_system_resource_size);
 
-    uint64_t start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_S2_");
-    if (!start) FATAL("nn::init::Start not found\n");
     // SDK 12 nn::init::Start(thread_handle, args_region, init_sdk, init_main, fini): the SDK modules' constructors
-    // run after nnosInitialize, main's just before nnMain, fini after nnMain returns
+    // run after nnosInitialize, main's just before nnMain, fini after nnMain returns. Older SDKs (Paper Mario: The
+    // Origami King's 8.3.1, as Super Mario Bros. 35's) have Start(thread_handle, args_region, init_sdk, init_main):
+    // no fini (x4 unused).
+    uint64_t start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_S2_");
+    if (!start) start = loader_find_symbol("_ZN2nn4init5StartEmmPFvvES2_");
+    if (!start) FATAL("nn::init::Start not found\n");
     uint64_t init_sdk = hle_register("<rtld_init_sdk>", rtld_init_sdk);
     uint64_t init_main = hle_register("<rtld_init_main>", rtld_init_main);
     uint64_t fini = hle_register("<rtld_fini>", rtld_fini);
@@ -238,7 +241,7 @@ int main(int argc, char **argv) {
 #else
     const char *arch = "x86-64";
 #endif
-    LOG("[version] TTYDRecomp %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
+    LOG("[version] OrigamiRecomp %s (%s, %s)\n", rt_version(), os, arch);  // (bug reports: tools/log_triage.py)
 #ifdef __ANDROID__
     if (!g_guest_reserved) {  // (no re-exec here: what took the range, then out)
         FILE *m = fopen("/proc/self/maps", "r");
@@ -257,7 +260,7 @@ int main(int argc, char **argv) {
     if (!options.prepare)  // (the session log's start: runtime/log.c)
         log_start_lines(skip_launcher ? "straight into the game (--play: no start screen)" : "at the start screen");
     if (options.prepare) {
-        if (!freopen("ttydrecomp-setup.log", "w", stderr)) return 1;
+        if (!freopen("origamirecomp-setup.log", "w", stderr)) return 1;
         setvbuf(stderr, NULL, _IONBF, 0);
         int r = prime_prepare(options.game);
         if (r == 0 && !app_cli_mark_done(options.done, true, rt_version())) {

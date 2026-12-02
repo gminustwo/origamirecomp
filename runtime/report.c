@@ -1,12 +1,12 @@
-// Bug reports sent from TTYDRecomp to its GitHub Issues (Settings: the Report a bug tab, runtime/ui/menu.mm).
+// Bug reports sent from OrigamiRecomp to its GitHub Issues (Settings: the Report a bug tab, runtime/ui/menu.mm).
 //
 // The player signs in with their own GitHub account through GitHub's device flow - a code shown in the tab, entered at
-// github.com/login/device (in the browser TTYDRecomp opens, or on a phone) - so the report is theirs: GitHub tells
-// them of the replies, and they can add screenshots to it. The sign-in is kept in memory only, until TTYDRecomp
+// github.com/login/device (in the browser OrigamiRecomp opens, or on a phone) - so the report is theirs: GitHub tells
+// them of the replies, and they can add screenshots to it. The sign-in is kept in memory only, until OrigamiRecomp
 // closes: nothing of it is written anywhere (the log doesn't name the account either).
 //
 // A report always carries its log, so a bug report sent from here can't come without one: the log chosen (this run's
-// ttydrecomp.log or the run before's ttydrecomp.previous.log) goes up first, as a secret gist on the player's
+// origamirecomp.log or the run before's origamirecomp.previous.log) goes up first, as a secret gist on the player's
 // account, and only then the issue, laid out as the Bug report form lays one out, linking it (the repository's log
 // triage reads it from there: tools/log_triage.py). If the issue can't be made, the gist is deleted again. In the log
 // sent, the home folder is written ~ (%USERPROFILE% on Windows), so the account's name on this computer isn't in it.
@@ -16,8 +16,8 @@
 // those).
 //
 // The GitHub App it signs in to: REPORT_CLIENT_ID below (a client id isn't a secret), registered with Device Flow
-// enabled, Issues: read and write on gminustwo/ttydrecomp (installed there) and Gists: read and write for the user;
-// TTYD_GITHUB_CLIENT_ID overrides it. Tests: TTYD_REPORT_REPO=<owner>/<repo> sends to another repository.
+// enabled, Issues: read and write on gminustwo/origamirecomp (installed there) and Gists: read and write for the user;
+// ORIGAMI_GITHUB_CLIENT_ID overrides it. Tests: ORIGAMI_REPORT_REPO=<owner>/<repo> sends to another repository.
 #include "report.h"
 
 #include <SDL3/SDL.h>
@@ -43,7 +43,7 @@
 #ifndef REPORT_CLIENT_ID
 #define REPORT_CLIENT_ID "Iv23liCxs7FQV9jAtvsd"  // (empty: the tab offers the form on GitHub instead)
 #endif
-#define REPORT_REPO "gminustwo/ttydrecomp"
+#define REPORT_REPO "gminustwo/origamirecomp"
 #define LOG_MAX (10 * 1024 * 1024)  // a log sent: at most this much (a bigger one: its start and its end)
 
 extern const char *rt_version(void);     // runtime/ui/launcher.mm
@@ -58,14 +58,14 @@ static bool g_cancel;         // the sign-in was cancelled (g_lock)
 static int g_seq;             // (curl's files: one name each)
 
 const char *report_repo(void) {
-    const char *e = getenv("TTYD_REPORT_REPO");
+    const char *e = getenv("ORIGAMI_REPORT_REPO");
     if (!e || !*e) return REPORT_REPO;
     for (const char *c = e; *c; c++)  // (owner/repo characters only: it goes into a URL)
         if (!(SDL_isalnum((unsigned char)*c) || *c == '-' || *c == '_' || *c == '.' || *c == '/')) return REPORT_REPO;
     return e;
 }
 static const char *client_id(void) {
-    const char *e = getenv("TTYD_GITHUB_CLIENT_ID");
+    const char *e = getenv("ORIGAMI_GITHUB_CLIENT_ID");
     return e && *e ? e : REPORT_CLIENT_ID;
 }
 bool report_available(void) {  // (and curl to send with: Android has none)
@@ -246,7 +246,7 @@ static bool http(const char *method, const char *url, const char *form, const ch
     FILE *f = fopen(cfg, "wb");
     if (!f) return false;
     fputs("silent\nshow-error\nmax-time = 120\n", f);
-    cfg_put(f, "user-agent", "TTYDRecomp-report");
+    cfg_put(f, "user-agent", "OrigamiRecomp-report");
     cfg_put(f, "url", url);
     cfg_put(f, "request", method);
     bool api = !strncmp(url, "https://api.github.com/", 23);
@@ -431,7 +431,7 @@ int report_logs(ReportLog out[2]) {
         snprintf(dir, sizeof dir, "%s", rt_data_root());
 #endif
     }
-    static const char *const names[2] = {"ttydrecomp.log", "ttydrecomp.previous.log"};
+    static const char *const names[2] = {"origamirecomp.log", "origamirecomp.previous.log"};
     int n = 0;
     for (int i = 0; i < 2; i++) {
         ReportLog *l = &out[n];
@@ -448,11 +448,11 @@ int report_logs(ReportLog out[2]) {
 
 // ------------------------------------------------------------------ the report
 // A source checkout's build, not a package: started from a folder with extracted/ (rt_dev_mode - as a release folder
-// is too, once its game files are set up) and no ttydgen shipped beside the program (packages bring it; the updater,
+// is too, once its game files are set up) and no origamigen shipped beside the program (packages bring it; the updater,
 // runtime/update.c, tells them apart the same way)
 static bool from_source(void) {
     char p[1100];
-    return rt_dev_mode() && !rt_resource("ttydgen", NULL, p, sizeof p);
+    return rt_dev_mode() && !rt_resource("origamigen", NULL, p, sizeof p);
 }
 
 const char *report_platform(void) {  // (the Bug report form's Platform options, word for word)
@@ -552,7 +552,7 @@ static void request_failed(const char *what, int st, const char *reply) {
         return;
     }
     if (!st) fail(REP_SIGNED_IN, "Couldn't reach GitHub to %s: check the internet connection and send it again.", what);
-    else fail(REP_SIGNED_IN, "GitHub didn't let TTYDRecomp %s (HTTP %d%s%s).", what, st, m[0] ? ": " : "", m);
+    else fail(REP_SIGNED_IN, "GitHub didn't let OrigamiRecomp %s (HTTP %d%s%s).", what, st, m[0] ? ": " : "", m);
 }
 
 static void *send_thread(void *arg) {
@@ -586,7 +586,7 @@ static void *send_thread(void *arg) {
     const char *name = bs > slash ? bs + 1 : slash ? slash + 1 : f->log_path;
     Str req = {0};
     str_cat(&req, "{\"public\":false");
-    json_field(&req, "description", "TTYDRecomp log for a bug report", true);
+    json_field(&req, "description", "OrigamiRecomp log for a bug report", true);
     str_cat(&req, ",\"files\":{\"");
     json_esc(&req, name, strlen(name));
     str_cat(&req, "\":{\"content\":\"");
@@ -617,21 +617,21 @@ static void *send_thread(void *arg) {
     set_step("Sending the report...");
     const char *v = rt_version();
     Str body = {0};
-    str_printf(&body, "### TTYDRecomp version\n\n%s\n\n### Platform\n\n%s\n\n### What happened?\n\n", *v == 'v' ? v + 1 : v,
+    str_printf(&body, "### OrigamiRecomp version\n\n%s\n\n### Platform\n\n%s\n\n### What happened?\n\n", *v == 'v' ? v + 1 : v,
                report_platform());
     str_cat(&body, f->what);
     str_cat(&body, "\n\n### Where, and how to make it happen\n\n");
     str_cat(&body, f->where);
-    str_printf(&body, "\n\n### Log (required)\n\n[%s](%s) - %s, %.0f KB, sent from TTYDRecomp ([its gist](%s); the home "
+    str_printf(&body, "\n\n### Log (required)\n\n[%s](%s) - %s, %.0f KB, sent from OrigamiRecomp ([its gist](%s); the home "
                "folder is written as ~ or %%USERPROFILE%% in it)\n\n### Your setup\n\n", name, raw_url, f->log_label,
                (double)((sent_bytes + 1023) / 1024), gist_url);
     str_cat(&body, f->setup[0] ? f->setup : "_No response_");
     str_printf(&body, "\n\n### Screenshots, video or a capture\n\n_No response_\n\n### Before you send it\n\n"
-               "- [X] I'm playing my own copy of Paper Mario: The Thousand-Year Door for Nintendo Switch, version 1.0.1\n"
+               "- [X] I'm playing my own copy of Paper Mario: The Origami King for Nintendo Switch, version 1.0.1\n"
                "- [X] The log I attached is from the run where the problem happened, not from a later start of "
-               "TTYDRecomp (if I started it again since, I attached ttydrecomp.previous.log)\n"
+               "OrigamiRecomp (if I started it again since, I attached origamirecomp.previous.log)\n"
                "- [%c] I looked at the open issues, and this one isn't there yet\n\n"
-               "<sub>Sent from TTYDRecomp's Report a bug tab.</sub>\n", f->checked_issues ? 'X' : ' ');
+               "<sub>Sent from OrigamiRecomp's Report a bug tab.</sub>\n", f->checked_issues ? 'X' : ' ');
     Str issue = {0};
     str_cat(&issue, "{");
     json_field(&issue, "title", f->title, false);

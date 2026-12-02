@@ -1,6 +1,6 @@
 // The session log (2026-11-29, from bros35's runtime/log.c, itself after msr2ds's native/runtime/log.c): one file for
-// each play session, user/logs/ttydrecomp_<date>_<time>.log, the newest 10 kept, so a later start never overwrites the
-// one a player reports from (until then each start moved ttydrecomp.log to ttydrecomp.previous.log, and a third start
+// each play session, user/logs/origamirecomp_<date>_<time>.log, the newest 10 kept, so a later start never overwrites the
+// one a player reports from (until then each start moved origamirecomp.log to origamirecomp.previous.log, and a third start
 // lost it). Everything the program writes to stderr (and to stdout, when nothing else takes it) goes through a pipe to
 // a writer thread, which
 //   - starts each line with the clock time and the seconds since the start: "[19:30:05.123 +12.345] [vk] ...",
@@ -11,7 +11,7 @@
 // unchanged and without the times. A crash (runtime/dispatch.c) first has the pipe emptied into the file
 // (log_crash_sync: the rest of its report then goes straight to the file); the end of the program writes an "[exit]"
 // line (log_finish), so a log without one ended in a crash or a killed process. An update's restart (plat_exec) goes
-// on in the same file (TTYD_LOG_FILE).
+// on in the same file (ORIGAMI_LOG_FILE).
 #ifndef _WIN32
 #define _GNU_SOURCE
 #endif
@@ -50,17 +50,17 @@
 #include <sys/vfs.h>
 #endif
 
-#ifndef TTYD_COMMIT
-#define TTYD_COMMIT "unknown"
+#ifndef ORIGAMI_COMMIT
+#define ORIGAMI_COMMIT "unknown"
 #endif
-#ifndef TTYD_BUILD_DATE
-#define TTYD_BUILD_DATE "unknown"
+#ifndef ORIGAMI_BUILD_DATE
+#define ORIGAMI_BUILD_DATE "unknown"
 #endif
 
 #define LOG_KEEP 10               // sessions kept, this one included
 #define LOG_CAP (10u << 20)       // a session's lines; then only errors, crash reports and the end
 #define LOG_HARD_CAP (12u << 20)  // not even those past this
-#define LOG_NAME "ttydrecomp_"
+#define LOG_NAME "origamirecomp_"
 
 static char g_path[1024];
 static double g_t0;
@@ -380,13 +380,13 @@ intptr_t log_before_exec(const char *why) {
     sync_writer(1000);
     g_finished = 1;  // (the new process writes the end)
     char env[1100];
-    snprintf(env, sizeof env, "TTYD_LOG_FILE=%s", g_path);
+    snprintf(env, sizeof env, "ORIGAMI_LOG_FILE=%s", g_path);
 #ifdef _WIN32
     _putenv(env);
     go_direct();
     return g_tee ? (intptr_t)g_tee : -1;
 #else
-    setenv("TTYD_LOG_FILE", g_path, 1);
+    setenv("ORIGAMI_LOG_FILE", g_path, 1);
     // (fd 2 is the pipe, whose reader goes with this process: the new one gets what stderr was before, or nothing)
     if (g_tee >= 0) dup2(g_tee, 2);
     else {
@@ -429,7 +429,7 @@ static void stamp_name(char *out, size_t n, time_t when, const char *dir, const 
     snprintf(out, n, "%s%s" LOG_NAME "%04d-%02d-%02d_%02d-%02d-%02d%s.log", dir, sep, tm.tm_year + 1900, tm.tm_mon + 1,
              tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, suffix);
 }
-// an earlier version's log (ttydrecomp.log, ttydrecomp.previous.log next to it) joins the others, named by when it was written
+// an earlier version's log (origamirecomp.log, origamirecomp.previous.log next to it) joins the others, named by when it was written
 static void adopt_old(const char *old, const char *dir) {
     struct stat st;
     char to[1100];
@@ -502,16 +502,16 @@ int log_start(const char *dir) {
     if (g_on) return 0;
     g_t0 = mono_s();
     home_init();
-    const char *cont = getenv("TTYD_LOG_FILE");
+    const char *cont = getenv("ORIGAMI_LOG_FILE");
     if (cont && *cont) {  // (an update's restart: the same session's file)
         snprintf(g_path, sizeof g_path, "%s", cont);
 #ifdef _WIN32
-        _putenv("TTYD_LOG_FILE=");
+        _putenv("ORIGAMI_LOG_FILE=");
         g_file = CreateFileA(g_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         g_continued = g_file != INVALID_HANDLE_VALUE;
 #else
-        unsetenv("TTYD_LOG_FILE");
+        unsetenv("ORIGAMI_LOG_FILE");
         g_file = open(g_path, O_WRONLY | O_APPEND | O_CLOEXEC);
         g_continued = g_file >= 0;
 #endif
@@ -530,9 +530,9 @@ int log_start(const char *dir) {
                 else snprintf(parent, sizeof parent, ".");
             }
             char old[1100];
-            snprintf(old, sizeof old, "%s/ttydrecomp.previous.log", parent);
+            snprintf(old, sizeof old, "%s/origamirecomp.previous.log", parent);
             adopt_old(old, dir);
-            snprintf(old, sizeof old, "%s/ttydrecomp.log", parent);
+            snprintf(old, sizeof old, "%s/origamirecomp.log", parent);
             adopt_old(old, dir);
         }
         prune(dir, LOG_KEEP - 1);
@@ -867,7 +867,7 @@ void log_start_lines(const char *how) {
         snprintf(package, sizeof package, "the AppImage %s", b ? b + 1 : appimage);
     } else snprintf(package, sizeof package, "%s", source ? "built from source" : "a Linux build");
 #endif
-    fprintf(stderr, "[start] TTYDRecomp %s, build %s (%s), %s\n", rt_version(), TTYD_COMMIT, TTYD_BUILD_DATE, package);
+    fprintf(stderr, "[start] OrigamiRecomp %s, build %s (%s), %s\n", rt_version(), ORIGAMI_COMMIT, ORIGAMI_BUILD_DATE, package);
     static const char *const steam_vars[] = {"SteamGameId", "SteamOverlayGameId", "SteamClientLaunch", "SteamAppId", "SteamEnv"};
     bool steam = false;
     for (size_t i = 0; i < sizeof steam_vars / sizeof *steam_vars; i++) steam |= getenv(steam_vars[i]) != NULL;
@@ -911,7 +911,7 @@ void log_frame_presented(void) {
     long long total, free_mb, used;
     memory_mb(&total, &free_mb, &used);
     fprintf(stderr, "[perf] %.1f fps over %.0f s: frames %.1f ms on average, worst %.0f ms, %u over 25 ms, %u over "
-            "100 ms; memory: TTYDRecomp %lld MB, %lld MB of %lld MB free\n", frames / (now - since), now - since,
+            "100 ms; memory: OrigamiRecomp %lld MB, %lld MB of %lld MB free\n", frames / (now - since), now - since,
             frames ? sum / frames * 1000.0 : 0.0, worst * 1000.0, over25, over100, used, free_mb, total);
     since = now, worst = sum = 0, frames = over25 = over100 = 0;
 }

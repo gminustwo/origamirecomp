@@ -1,6 +1,7 @@
 # your own game files and what's made from them (building from source puts them here)
 input/
 extracted/
+/extracted
 generated/
 generated-*/
 # Nintendo fonts (users import their own; only the README ships)
@@ -13,7 +14,7 @@ save/
 /mods/
 /user/
 /logs/
-/ttydrecomp.ini
+/origamirecomp.ini
 /build_*.log
 # tools and Python environments (machine-specific)
 tools/venv/
