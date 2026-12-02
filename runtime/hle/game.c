@@ -16,22 +16,21 @@
 
 int g_start_screen;  // runtime/ui/launcher.mm: the start screen is up - before the first boot nothing is loaded
 
-// Current area, for the logs ("-": not known yet): the map the game last read from its RomFS (services/fs.c calls
-// game_romfs_read with each file it reads from): a field map's files - data/map/<area>/dispos_*.elf.zst, map/field/
-// <area>.bfres.zst and its .cam / .light / ... beside. (Not battle stages, map/battle/Btl_*: a field map's are read
-// as it loads, before any battle.) Each change is a [state] line in the log.
+// Current area, for the logs ("-": not known yet): the field map whose collision the game last read from its RomFS
+// (services/fs.c calls game_romfs_read with each file it reads): map/field/<area>.csb.zst, read once by the map being
+// entered. (Not any of a map's files: entering Overlook Mountain's top, W1G3_Observatory, also reads its neighbours'
+// - W1G2_Hill's items, W1G3_GondolaLift's camera -, and the tower's lobby reads its elevator's model. Not battle
+// stages, map/battle/Btl_*: a field map's are read as it loads, before any battle.) Each change is a [state] line.
 static char g_area[2][96] = {"-", "-"};
 static _Atomic int g_area_cur;
 const char *game_level_name(void) { return g_area[g_area_cur]; }
 
 void game_romfs_read(const char *path) {
     char name[64] = "";
-    const char *p = NULL;
-    if (!strncmp(path, "data/map/", 9)) p = path + 9;
-    else if (!strncmp(path, "map/field/", 10)) p = path + 10;
-    if (!p) return;
+    if (strncmp(path, "map/field/", 10)) return;
+    const char *p = path + 10;
     size_t n = strcspn(p, "/.");
-    if (!n || n >= sizeof name) return;
+    if (!n || n >= sizeof name || strcmp(p + n, ".csb.zst")) return;
     memcpy(name, p, n);
     name[n] = 0;
     char now[96];
