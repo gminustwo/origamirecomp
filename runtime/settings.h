@@ -1,4 +1,4 @@
-// User settings (ttydrecomp.ini in the data folder; larecomp.ini before 2026-10-25), edited from the in-game menu.
+// User settings (origamirecomp.ini in the data folder; larecomp.ini before 2026-10-25), edited from the in-game menu.
 #pragma once
 
 // Options that only Metroid Prime Remastered's hooks act on (PrimeRecomp's runtime/hle/game.c, cheats.c, achievements.c,
@@ -56,7 +56,7 @@ enum { HDR_HUD_MIN = 10, HDR_HUD_MAX = 200 };  // (percent of paper white: Video
 // colors, from a palette
 enum { SUIT_ORIGINAL = 0, SUIT_CUSTOM = 1, SUIT_STYLES };
 enum { N_SUIT_COLORS = 20 };
-extern const char *const g_suit_style_names[SUIT_STYLES];   // "original", "custom" (ttydrecomp.ini; "patriot" and
+extern const char *const g_suit_style_names[SUIT_STYLES];   // "original", "custom" (origamirecomp.ini; "patriot" and
                                                              // "american", from branch suit-patriot-image: custom)
 extern const char *const g_suit_color_names[N_SUIT_COLORS];  // "Red", "Crimson", ... (the menu; lower case in the ini)
 extern const float g_suit_colors[N_SUIT_COLORS][3];       // sRGB, 0..1
@@ -102,19 +102,8 @@ typedef struct {
                          // 0 off): walking straight in the Classic scheme, where sideways turns (issue #59)
     bool movie_audio;
     bool show_fps;
-    int frame_rate;      // the game's frames per second: 30, its own, or 60 - Fl4sh's 60 FPS mod, built in (the game
-                         // presents every vsync and steps its world for it: tools/patches.py VARIANTS, runtime/hle/game.c
-                         // rt_mod). Saved as game_fps (frame_rate was the presenting rate: 60 meant the game's 30);
-                         // LARECOMP_FPS overrides it
-    // Fl4sh's other mods for TTYD, built in (GameBanana 515215; tools/patches.py VARIANTS, runtime/hle/game.c rt_mod)
-    bool mod_lod;            // Video: Level of detail - objects drawn at their most detailed at any distance
-    bool mod_light_fix;      // (settings file only) Lighting Fix V3's code without its files: comes on with the mod's
-                             // folder in mods/ instead (runtime/hle/game.c known_patches)
-    bool color_filter;       // Video: the game's color filter (off: Disabled Color Filter)
-    bool sharpening;         // Video: the game's sharpening filter (off: Disabled Sharpening Filter)
-    bool fast_text;          // Gameplay: Faster text, skippable (Faster Text Speed; on by itself at 60 FPS)
-    bool easy_superguard;    // Gameplay: a guard counts as a Superguard (Easy Superguard)
-    bool cheat_999;          // Cheats: 999 coins, BP, Star Pieces and Pianta coins, 99 Star Points and Shine Sprites
+    int frame_rate;      // the game's frames per second: 30, its own, or 60 (built-in 60 FPS: tools/patches.py VARIANTS,
+                         // runtime/hle/game.c rt_mod). Saved as game_fps; LARECOMP_FPS overrides it
     bool vsync;          // no tearing: vsync_mode isn't VSYNC_IMMEDIATE (kept in step with it)
     int vsync_mode;      // VSYNC_*: the present mode (runtime/nvn/vulkan/device.c present_mode)
     bool gpu_max_clocks; // Advanced: the GPU kept at its top clocks (runtime/nvn/vulkan/turbo.c; Eden's Force maximum clocks)
@@ -148,6 +137,8 @@ typedef struct {
     bool inf_energy;     // Cheats: damage takes no energy, and the energy stays full
     bool inf_missiles;   // Cheats: missiles stay full
     bool inf_power_bombs;  // Cheats: power bombs stay full
+    bool cheat_inf_hp;     // Cheats (Origami King): Mario's HP kept at its most (runtime/hle/game.c cheats_frame)
+    bool cheat_max_coins;  // Cheats (Origami King): 999,999 coins, kept
     bool unlock_hard;    // Cheats: the new-game Difficulty screen lists Hard without the game finished (issue #64;
                          // runtime/hle/cheats.c rt_frontend_think) - the game saves the unlock, as after a finish
     bool wiimote;        // a Wii Remote (+ Nunchuk) is used when one is found (runtime/hle/wiimote.c)

@@ -846,6 +846,18 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             uint32_t r = *(const uint32_t *)(uintptr_t)x[1];
             fprintf(stderr, "[kernel] svcBreak info: result %#x (module %u, description %u)\n", r, r & 0x1FF, (r >> 9) & 0x1FFF);
         }
+        {   // the guest's call chain through its frame records (x29: [fp] the caller's fp, [fp + 8] its return address)
+            uint64_t fp = x[29];
+            fprintf(stderr, "[kernel] guest stack: lr %llx", (unsigned long long)x[30]);
+            for (int i = 0; i < 24 && fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7); i++) {
+                uint64_t lr = ((const uint64_t *)(uintptr_t)fp)[1];
+                fprintf(stderr, " %llx", (unsigned long long)lr);
+                uint64_t next = ((const uint64_t *)(uintptr_t)fp)[0];
+                if (next <= fp) break;
+                fp = next;
+            }
+            fprintf(stderr, "\n");
+        }
         FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", x[0], x[1], x[2], pc);
     case 0x27: debug_string(x[0], x[1]); x[0] = R_OK; break;
     case 0x29: {  // GetInfo(_, id0, handle, id1)
@@ -873,7 +885,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 15: v = STACK_SIZE; break;
         case 16: v = g_system_resource_size; break;  // (total; used: none - the host keeps no page tables there)
         case 17: v = 0; break;
-        case 18: v = 0x0100ECD018EBE000ull; break;  // program id: Paper Mario: The Thousand-Year Door
+        case 18: v = 0x0100A3900C3E2000ull; break;  // program id: Paper Mario: The Origami King
         case 20: v = 0; break;
         default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, x[3]);
         }

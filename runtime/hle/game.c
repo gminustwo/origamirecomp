@@ -1,8 +1,8 @@
 // What the runtime asks about the running game: the renderers' frame logs, frame pacing and the window's framing.
-// Paper Mario: The Thousand-Year Door's main has no symbols of its own (57 exports): its hooks are found by address
-// in v1.0.1 (build id 0EFFE4AF1DEC3A79) as they're worked out. Until then many answers here are the neutral ones -
-// no area name, never "in play". Fl4sh's mods are built in (rt_mod), and the Cheats tab's 999 writes Mario's
-// belongings each frame.
+// Paper Mario: The Origami King's main has no symbols of its own (46 exports): its hooks are found by address in
+// v1.0.1 (build id E74395F066FD8CCB) as they're worked out. Until then the answers here are the neutral ones - no
+// area name, never "in play", the game's own frame rate and picture shape.
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,34 +16,55 @@
 
 int g_start_screen;  // runtime/ui/launcher.mm: the start screen is up - before the first boot nothing is loaded
 
-// Current area, for the logs ("-": not known)
-const char *game_level_name(void) { return "-"; }
+// Current area, for the logs ("-": not known yet): the map the game last read from its RomFS (services/fs.c calls
+// game_romfs_read with each file it reads from): a field map's files - data/map/<area>/dispos_*.elf.zst, map/field/
+// <area>.bfres.zst and its .cam / .light / ... beside. (Not battle stages, map/battle/Btl_*: a field map's are read
+// as it loads, before any battle.) Each change is a [state] line in the log.
+static char g_area[2][96] = {"-", "-"};
+static _Atomic int g_area_cur;
+const char *game_level_name(void) { return g_area[g_area_cur]; }
 
-// Frame rate (Video tab "Frame rate", LARECOMP_FPS): the game's frames per second - 30, its own, or 60 with Fl4sh's
-// 60 FPS mod built in (rt_mod MOD_FPS60: the game presents every vsync and steps its world for it).
+void game_romfs_read(const char *path) {
+    char name[64] = "";
+    const char *p = NULL;
+    if (!strncmp(path, "data/map/", 9)) p = path + 9;
+    else if (!strncmp(path, "map/field/", 10)) p = path + 10;
+    if (!p) return;
+    size_t n = strcspn(p, "/.");
+    if (!n || n >= sizeof name) return;
+    memcpy(name, p, n);
+    name[n] = 0;
+    char now[96];
+    snprintf(now, sizeof now, "%s", name);
+    int cur = g_area_cur;
+    if (!strcmp(g_area[cur], now)) return;
+    snprintf(g_area[!cur], sizeof g_area[0], "%s", now);
+    g_area_cur = !cur;
+    LOG("[state] area %s\n", now);
+}
+
+// Frame rate (Video tab "Frame rate", LARECOMP_FPS): the game's frames per second - 30, its own; 60 (rt_mod
+// MOD_FPS60: the game presents every vsync and steps its world one 60 Hz vsync a frame); 90, 120 or 144 (MOD_FPS_FREE
+// too: its step the time since the last frame, a fraction of a vsync, and game_pace_present paces the frames).
+static bool fps_valid(int f) { return f == 30 || f == 60 || f == 90 || f == 120 || f == 144; }
 int game_frame_rate(void) {
     static int env = -2;
     if (env == -2) {
         int e = getenv("LARECOMP_FPS") ? atoi(getenv("LARECOMP_FPS")) : -1;
-        env = e == 30 || e == 60 ? e : -1;
+        env = fps_valid(e) ? e : -1;
     }
-    return env > 0 ? env : g_settings.frame_rate == 60 ? 60 : 30;
+    return env > 0 ? env : fps_valid(g_settings.frame_rate) ? g_settings.frame_rate : 30;
 }
 
-// Fl4sh's mods for this game (Fl4sh9174, GameBanana 515215), built in: tools/patches.py VARIANTS puts each mod's
-// instructions in the game's code beside the game's own, and the game runs the mod's while this says so - checked
-// each time, so a setting applies at once. The ids are patches.py's MOD_*.
-enum { MOD_FPS60 = 1, MOD_LOD, MOD_LIGHT, MOD_TEXT, MOD_NO_COLOR_FILTER, MOD_NO_SHARPEN, MOD_SUPERGUARD, MOD_N };
+// Built-in mods: tools/patches.py VARIANTS puts each mod's instructions in the game's code beside the game's own, and
+// the game runs the mod's while this says so - checked each time, so a setting applies at once. The ids are
+// patches.py's MOD_*.
+enum { MOD_FPS60 = 1, MOD_FPS_FREE, MOD_N };
 // The instructions those mods put in the game's code (as tools/patches.py VARIANTS has them): a mod folder in mods/
-// whose code patches are all among these turns their mods on (runtime/mods.c mods_code_mask) - Lighting Fix V3 only
-// that way, as it needs its own lamp files too (its code alone took the light off Glitz Pit's hallway walls).
+// whose code patches are all among these turns their mods on (runtime/mods.c mods_code_mask).
 static const struct { uint64_t addr; uint32_t word; int id; } known_patches[] = {
-    {0x7000204740, 0x52800035, MOD_FPS60}, {0x70002e77d0, 0x1a88c108, MOD_FPS60}, {0x700059b864, 0x72a820a8, MOD_FPS60},
-    {0x700020451c, 0x1e35d000, MOD_LOD},
-    {0x700037ccd8, 0x52ad8388, MOD_LIGHT}, {0x700037cce8, 0xb9000308, MOD_LIGHT}, {0x7000375dc8, 0xaa1f03e9, MOD_LIGHT},
-    {0x70002967c8, 0x1e211000, MOD_TEXT}, {0x7000299ed4, 0x52800020, MOD_TEXT},
-    {0x700032d74c, 0xd503201f, MOD_NO_COLOR_FILTER}, {0x7000385084, 0x528000a3, MOD_NO_SHARPEN},
-    {0x700072472c, 0x528000b4, MOD_SUPERGUARD},
+    {0x70001babdc, 0x52800035, MOD_FPS60}, {0x700043eadc, 0x1a88c108, MOD_FPS60},
+    {0x700043eac4, 0xd503201f, MOD_FPS_FREE}, {0x700043eae0, 0xd503201f, MOD_FPS_FREE},
 };
 int rt_known_patch(uint64_t addr, uint32_t word) {
     for (unsigned i = 0; i < sizeof known_patches / sizeof known_patches[0]; i++)
@@ -56,51 +77,21 @@ int rt_mod(int id) {
     int on;
     extern uint32_t mods_code_mask(void);
     switch (id) {
-    case MOD_FPS60: on = game_frame_rate() == 60; break;
-    case MOD_LOD: on = g_settings.mod_lod; break;
-    case MOD_LIGHT: on = g_settings.mod_light_fix; break;  // (settings file only: see known_patches)
-    case MOD_TEXT: on = g_settings.fast_text || game_frame_rate() == 60; break;  // (60 FPS alone halves the text speed)
-    case MOD_NO_COLOR_FILTER: on = !g_settings.color_filter; break;
-    case MOD_NO_SHARPEN: on = !g_settings.sharpening; break;
-    case MOD_SUPERGUARD: on = g_settings.easy_superguard; break;
+    case MOD_FPS60: on = game_frame_rate() >= 60; break;
+    case MOD_FPS_FREE: on = game_frame_rate() > 60; break;
     default: return 0;
     }
     if (mods_code_mask() & (1u << id)) on = 1;  // (a mod folder's code patches)
     if (!(seen & (1 << id))) {
-        static const char *const names[MOD_N] = {"", "60 FPS", "level of detail", "lighting fix", "faster text",
-                                                 "color filter off", "sharpening off", "easy Superguard"};
+        static const char *const names[MOD_N] = {"", "60 FPS", "frame step as measured (above 60 FPS)"};
         seen |= 1 << id;
         LOG("[mods] built-in %s: the game's code reached, %s\n", names[id], on ? "on" : "off");
     }
     return on;
 }
 
-// The 60 FPS mod's game file change (services/fs.c builtin_file_changes, when the game opens its RomFS): the party's
-// battle moves' timings for 60 frames a second - ten counts of 3 frames made 1, one rate of 0.8 made 45.56 - words of
-// the game's own file (decompressed), each checked against what it was.
-static const RtWordChange fps60_party[] = {
-    {0x19d0, 3, 1}, {0x2678, 3, 1}, {0x35a8, 3, 1}, {0x46b4, 0x3f4ccccd, 0x423638e4}, {0x4760, 3, 1}, {0x6338, 3, 1},
-    {0x65c0, 3, 1}, {0x6848, 3, 1}, {0x6ad0, 3, 1}, {0x6d58, 3, 1}, {0x74f0, 3, 1},
-};
-int rt_file_changes(const char *path, const RtWordChange **out) {
-    while (*path == '/') path++;
-    if (game_frame_rate() == 60 && !strcmp(path, "data/battle/weapon/data_battle_weapon_party.elf.zst")) {
-        *out = fps60_party;
-        return (int)(sizeof fps60_party / sizeof fps60_party[0]);
-    }
-    return 0;
-}
-
-// Cheats tab "999 of everything" (Fl4sh's 999+ Everything): each frame, through the game's pointer to Mario's
-// belongings (main + 0x2525040), 999 coins, BP, Star Pieces and Pianta coins and 99 Star Points and Shine Sprites.
-static void cheat_999(void) {
-    if (!g_settings.cheat_999) return;
-    uint64_t p = *(volatile uint64_t *)(uintptr_t)(0x7000000000ull + 0x2525040);
-    if (p < HEAP_BASE || p >= HEAP_BASE + HEAP_MAX - 0x6000) return;  // (not made yet: the title screen)
-    static const struct { uint32_t off; uint16_t v; } w[] = {
-        {0x20, 999}, {0x3c, 999}, {0x3e, 99}, {0x42, 999}, {0x44, 99}, {0x54e0, 999}};
-    for (unsigned i = 0; i < sizeof w / sizeof w[0]; i++) *(volatile uint16_t *)(uintptr_t)(p + w[i].off) = w[i].v;
-}
+// Changes to the game's own files as it opens them (services/fs.c builtin_file_changes): none
+int rt_file_changes(const char *path, const RtWordChange **out) { (void)path, (void)out; return 0; }
 
 // The simulation's stats (runtime/nvn/vulkan/exec.c renderer_stats): not hooked yet, so presented frames stand in
 static _Atomic uint64_t g_ticks_total, g_sim_ns;
@@ -109,6 +100,20 @@ uint64_t game_sim_ns(void) { return g_sim_ns; }
 
 // The update thread's work per frame (the FPS overlay: runtime/nvn/vulkan/exec.c vk_pace_frame): not known yet
 uint64_t game_update_busy_ns(void) { return 0; }
+
+// The Cheats tab (runtime/ui/menu.mm tab_cheats_origami), each frame: through the game's pointer to Mario's own
+// record (main + 0x184a078; found 2026-12-01 with LARECOMP_MEMSCAN on a save at 50/70 HP and 9921 coins, and checked
+// by writing them: the HUD showed what was written), HP (+0x140) kept at its most (+0x144) and coins (+0x148) at
+// 999,999. Nothing written while the record isn't there or isn't one (the title screen; a most HP that can't be).
+static void cheats_frame(void) {
+    if (!g_settings.cheat_inf_hp && !g_settings.cheat_max_coins) return;
+    uint64_t p = *(volatile uint64_t *)(uintptr_t)(MAIN_BASE + 0x184a078);
+    if (p < HEAP_BASE || p >= HEAP_BASE + HEAP_MAX - 0x200) return;
+    volatile int32_t *hp = (volatile int32_t *)(uintptr_t)(p + 0x140), *max_hp = hp + 1, *coins = hp + 2;
+    if (*max_hp <= 0 || *max_hp > 9999 || *hp < 0 || *coins < 0) return;
+    if (g_settings.cheat_inf_hp && *hp != *max_hp) *hp = *max_hp;
+    if (g_settings.cheat_max_coins && *coins != 999999) *coins = 999999;
+}
 
 // The Switch presents at the display's vsync times the window's present interval and blocks until then; the host
 // waits for the frame's deadline the same way (runtime/nvn/objects.c nvnQueuePresentTexture). A frame later than a
@@ -122,11 +127,18 @@ void game_pace_present(int interval) {
         LOG("[pace] frames presented by thread %x\n", t ? t->handle : 0);
     }
     atmo_cheats_frame();
-    cheat_999();
-    // (the Switch's display: 60 Hz; the game presents every second vsync, or every one with the 60 FPS mod. Before
-    // 2026-11-29 the vsync rate was the Frame rate setting, so 90 and 120 sped the whole game up.)
+    cheats_frame();
+    {   // (test) LARECOMP_MEMSCAN: runtime/hle/memscan.c
+        extern void memscan_frame(uint64_t);
+        extern uint64_t renderer_present_count(void);
+        memscan_frame(renderer_present_count());
+    }
+    // (the Switch's display: 60 Hz; the game presents every second vsync - its present interval - or every one at 60
+    // FPS. Above 60 the game steps its world by the time each frame took, so the frames are paced at that rate.)
     static uint64_t next;
-    uint64_t period = (uint64_t)(1e9 * (interval > 0 ? interval : 1) / 60), now = plat_now_ns();
+    int fps = game_frame_rate();
+    uint64_t period = fps > 60 ? (uint64_t)(1e9 / fps) : (uint64_t)(1e9 * (interval > 0 ? interval : 1) / 60);
+    uint64_t now = plat_now_ns();
     if (!next || now > next + 4 * period) next = now;
     else plat_sleep_until_ns(next);
     // (idle, not work: the frame pacing's busy time - runtime/nvn/vulkan/exec.c vk_pace_frame - leaves it out)
@@ -160,8 +172,6 @@ float rt_gun_view_scale(void) { return 1.0f; }
 // The player object, for debug tools: not known yet
 uint64_t game_player(void) { return 0; }
 
-// Ultrawide: the render targets widen only once the game's projection follows (not found yet), else the picture
-// would be stretched. LARECOMP_NO_WIDE=1 keeps 16:9 then too.
 // The picture as wide as the window (Video tab "Aspect ratio": Unlocked, the default): the 3D camera's projection is
 // widened (rt_cam_aspect) and the game's 2D boxed into the 16:9 middle (exec.c ui_boxed). Original: 16:9 with bars.
 bool widescreen_allowed(void) { return g_settings.aspect == ASPECT_UNLOCKED; }
@@ -203,12 +213,12 @@ void rt_game_alloc_done(Cpu *c) {
         (unsigned long long)c->x[0], c->x[0] ? "" : " (out of memory)", (unsigned long long)caller);
 }
 
-// The 3D camera's aspect ratio as its projection is made (tools/patches.py, each time a camera's projection is
-// worked out): a camera with the game's 16:9 (1.7777778f, what a room's camera is given) gets the window's shape when
-// the picture is wider (Video tab "Aspect ratio": Unlocked; runtime/nvn/output_scale.c widens the render targets to
+// The 3D camera's aspect ratio as its projection is made (tools/patches.py, each time a camera's projection is worked
+// out): a camera with the game's 16:9 (1.7777778f, what a room's camera is given) gets the window's shape when the
+// picture is wider (Video tab "Aspect ratio": Unlocked; runtime/nvn/output_scale.c widens the render targets to
 // match). Other shapes - cameras of the game's own for something else - stay as they are. A change of the widening is
 // logged, and (test) LARECOMP_LOG_CAM=1 logs how many projections are worked out, every 300 frames.
-static double g_cam_k = 1.0;  // (the widening rt_cam_aspect last applied: rt_proj_out)
+static double g_cam_k = 1.0;  // (the widening rt_cam_aspect last applied: rt_proj_out_entered)
 uint32_t rt_cam_aspect(uint64_t cam, uint32_t aspect) {
     extern double output_scale_shape(void);
     extern uint64_t renderer_present_count(void);
@@ -242,53 +252,94 @@ uint32_t rt_cam_aspect(uint64_t cam, uint32_t aspect) {
     return bits;
 }
 
-// The game's world-to-screen projections, as they store their result (tools/patches.py; the point's x and y on the screen,
-// -1..1, through the camera's view and projection): for the UI that places things over characters - the A prompts
-// ("Talk"), speech bubbles' tails and the rest of the 59 callers below (56 turn the result into the screen's 1920x1080
-// or 960x540, 3 are in the speech bubbles' code), x goes into the middle 16:9's terms when the camera's projection is
-// widened (rt_cam_aspect). The UI is boxed into that middle (exec.c ui_boxed), so a bubble over someone out to the
-// side was pulled in toward the middle by the widening (1.33 at 21:9, 2 at 32:9); now it's over them, past the box if
-// need be. The game's other callers (no sign of UI in them: game logic, maybe) keep the wider picture's values.
-// (Found with a probe of the callers' return addresses during a conversation, and by what each does with the result.)
-static const uint32_t proj_ui_callers[] = {  // (return addresses, less 0x7000000000; sorted)
-    0x2312dc, 0x231f5c, 0x28b0b8, 0x29c00c, 0x29c250, 0x29d754, 0x29f0e4, 0x2a1dd0, 0x2a3e74, 0x3654ac, 0x3bfb40,
-    0x454cd8, 0x4ce5b4, 0x61abb0, 0x68e684, 0x6a1828, 0x6a1888, 0x6a1ebc, 0x6a2358, 0x6a23b8, 0x762d4c, 0x78c1fc,
-    0x7cd42c, 0x7cd498, 0x7cd698, 0x7cd9e4, 0x7d0800, 0x7d087c, 0x7d8b70, 0x7d8e64, 0x7dbffc, 0x7e583c, 0x7e8b70,
-    0x7e8d4c, 0x7f177c, 0x80036c, 0x80050c, 0x8007b0, 0x80093c, 0x800b9c, 0x80dabc, 0x80db4c, 0x81ff58, 0x832bd0,
-    0x833710, 0x833f18, 0x834ff0, 0x83dcc4, 0x83ddac, 0x83de08, 0x86c808, 0x86dc78, 0x9673d4, 0x96ff94, 0x979f2c,
-    0x98e5f0, 0x9b1054, 0x9e02e4, 0xabe22c
-};
+// The game's world-to-screen projection, as it stores its result (tools/patches.py; the point's x and y on the
+// screen, -1..1, through the camera's view and projection): for the UI that places things over characters - speech
+// bubbles' tails, prompts - x goes into the middle 16:9's terms when the camera's projection is widened
+// (rt_cam_aspect): the UI is boxed into that middle (exec.c ui_boxed), so a bubble over someone out to the side was
+// pulled in toward the middle by the widening (1.33 at 21:9, 2 at 32:9); with this it's over them, past the box if
+// need be. Only the callers below (return addresses, less 0x7000000000; sorted) - the game's others (game logic: what
+// is on screen) keep the wider picture's values. (test) LARECOMP_LOG_PROJ=1 logs each caller the first times it
+// projects (with the frame), LARECOMP_PROJ_UI=<hex,hex,...> takes those return addresses instead of the list.
+static const uint32_t proj_ui_callers[] = {0};
+static _Thread_local uint64_t g_proj_cam;  // (the camera of the projection running)
 
-static _Thread_local uint64_t g_proj_cam;  // (the camera of the projection running: tools/patches.py)
-
-void rt_proj_out(uint64_t cam, uint64_t ret, uint64_t out_addr) {
-    double k = g_cam_k;
-    if (k == 1.0) return;
-    uint64_t lr = ret - 0x7000000000ull;
+static bool proj_ui_caller(uint32_t lr) {
+    static int init;
+    static uint32_t env[64];
+    static int nenv = -1;
+    if (!init) {
+        init = 1;
+        const char *e = getenv("LARECOMP_PROJ_UI");
+        if (e) {
+            nenv = 0;
+            for (const char *p = e; *p && nenv < 64;) {
+                char *end;
+                unsigned long v = strtoul(p, &end, 16);
+                if (end == p) break;
+                env[nenv++] = (uint32_t)v;
+                p = *end == ',' ? end + 1 : end;
+            }
+        }
+    }
+    if (nenv >= 0) {
+        for (int i = 0; i < nenv; i++) if (env[i] == lr) return true;
+        return false;
+    }
     size_t lo = 0, hi = sizeof proj_ui_callers / sizeof proj_ui_callers[0];
     while (lo < hi) {
         size_t m = (lo + hi) / 2;
         if (proj_ui_callers[m] < lr) lo = m + 1;
         else hi = m;
     }
-    if (lo == sizeof proj_ui_callers / sizeof proj_ui_callers[0] || proj_ui_callers[lo] != lr) return;
-    uint64_t params = cam ? *(uint64_t *)(uintptr_t)(cam + 0x200) : 0;  // (the camera's: near, far, field of view, aspect)
-    float *out = (float *)(uintptr_t)out_addr;
-    static int log_proj = -1;  // (test) LARECOMP_LOG_PROJ=1: the first few of each caller
+    return lo < sizeof proj_ui_callers / sizeof proj_ui_callers[0] && proj_ui_callers[lo] == lr && lr;
+}
+
+static void proj_probe(uint32_t lr, uint64_t cam, const float *out) {
+    static int log_proj = -1;
     if (log_proj < 0) log_proj = getenv("LARECOMP_LOG_PROJ") != NULL;
-    if (log_proj) {
-        static uint8_t said[sizeof proj_ui_callers / sizeof proj_ui_callers[0]];
-        if (said[lo] < 3) {
-            said[lo]++;
-            LOG("[proj] from %llx: camera %llx aspect %08x, x %.4f y %.4f\n", (unsigned long long)lr, (unsigned long long)cam,
-                params ? *(uint32_t *)(uintptr_t)(params + 0x20) : 0u, out[0], out[1]);
-        }
+    if (!log_proj) return;
+    static struct { uint32_t lr; uint8_t n; uint32_t calls; float x; } seen[1024];
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t window_at;
+    extern uint64_t renderer_present_count(void);
+    uint64_t fr = renderer_present_count();
+    pthread_mutex_lock(&lock);
+    unsigned h = (lr * 2654435761u) >> 22;
+    while (seen[h].lr && seen[h].lr != lr) h = (h + 1) & 1023;
+    seen[h].lr = lr;
+    seen[h].calls++, seen[h].x = out[0];
+    if (seen[h].n < 2) {
+        seen[h].n++;
+        uint64_t params = cam ? *(uint64_t *)(uintptr_t)(cam + 0x200) : 0;
+        LOG("[proj] frame %llu from %x: camera %llx aspect %08x, x %.4f y %.4f\n", (unsigned long long)fr, lr,
+            (unsigned long long)cam, params ? *(uint32_t *)(uintptr_t)(params + 0x20) : 0u, out[0], out[1]);
     }
+    if (fr >= window_at + 300) {  // (each 300 frames: who projected, how often, the last x)
+        char line[1500];
+        int l = snprintf(line, sizeof line, "[proj] frames %llu-%llu:", (unsigned long long)window_at,
+                         (unsigned long long)fr);
+        for (int i = 0; i < 1024; i++)
+            if (seen[i].calls) {
+                if (l < (int)sizeof line - 40)
+                    l += snprintf(line + l, sizeof line - l, " %x x%u (%.2f)", seen[i].lr, seen[i].calls, seen[i].x);
+                seen[i].calls = 0;
+            }
+        LOG("%s\n", line);
+        window_at = fr;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void rt_proj_enter(uint64_t cam) { g_proj_cam = cam; }
+
+void rt_proj_out_entered(uint64_t ret, uint64_t out_addr) {
+    uint64_t cam = g_proj_cam;
+    float *out = (float *)(uintptr_t)out_addr;
+    uint32_t lr = (uint32_t)(ret - 0x7000000000ull);
+    proj_probe(lr, cam, out);
+    double k = g_cam_k;
+    if (k == 1.0 || !proj_ui_caller(lr)) return;
+    uint64_t params = cam ? *(uint64_t *)(uintptr_t)(cam + 0x200) : 0;  // (the camera's: near, far, field of view, aspect)
     if (!params || *(uint32_t *)(uintptr_t)(params + 0x20) != 0x3FE38E39u) return;  // (not a widened camera)
     out[0] = (float)(out[0] * k);
 }
-
-// (the clipped projection: its camera as it starts, its result as it ends)
-void rt_proj_enter(uint64_t cam) { g_proj_cam = cam; }
-void rt_proj_out_entered(uint64_t ret, uint64_t out_addr) { rt_proj_out(g_proj_cam, ret, out_addr); }
-

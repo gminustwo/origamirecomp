@@ -925,6 +925,18 @@ HLE_FUNC("_ZN2nn3hid21GetSixAxisSensorStateEPNS0_18SixAxisSensorStateERKNS0_19Si
     pthread_mutex_unlock(&g_lock);
 }
 
+// GetSixAxisSensorStates(SixAxisSensorState *out, int count, const SixAxisSensorHandle &) -> int: the newest `count`
+// samples, newest first (Paper Mario: The Origami King reads them each frame). The SDK's own reads them from hid's
+// shared memory, whose six-axis part the runtime doesn't keep: it could retry its read there forever (a hang loading
+// a save, 2026-12-01). The newest sample, as GetSixAxisSensorState gives it: one.
+HLE_FUNC("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE",
+         hid_sixaxis_states) {
+    int count = (int)c->x[1];
+    if (count <= 0 || !c->x[0]) { c->x[0] = 0; return; }
+    hid_sixaxis_state(c);  // (x0: the first state)
+    c->x[0] = 1;
+}
+
 HLE_FUNC("_ZN2nn3hid21IsSixAxisSensorAtRestERKNS0_19SixAxisSensorHandleE", hid_sixaxis_at_rest) {
     static int env = -2;  // (LARECOMP_GYRO_REST=0/1: forced, tests; LARECOMP_GYRO_TEST's motion is never at rest)
     if (env == -2) env = getenv("LARECOMP_GYRO_REST") ? atoi(getenv("LARECOMP_GYRO_REST")) : -1;

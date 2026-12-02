@@ -11,10 +11,10 @@
 
 #define SETTINGS_FILE settings_file()
 
-// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's ttydrecomp.ini)
+// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's origamirecomp.ini)
 static const char *settings_file(void) {
     const char *e = getenv("LARECOMP_SETTINGS");
-    return e && *e ? e : "user/ttydrecomp.ini";  // (runtime/paths.c: the player's files in user/)
+    return e && *e ? e : "user/origamirecomp.ini";  // (runtime/paths.c: the player's files in user/)
 }
 
 Settings g_settings = {
@@ -35,8 +35,6 @@ Settings g_settings = {
     .movie_audio = true,
     .show_fps = false,
     .frame_rate = 30,
-    .color_filter = true,
-    .sharpening = true,
     .vsync = true,
     .vsync_mode = VSYNC_MAILBOX,
     .hint_on_l3 = true,
@@ -228,20 +226,16 @@ void settings_load(void) {
             g_settings.straight_deg = atoi(val) < 0 ? 0 : atoi(val) > STRAIGHT_MAX ? STRAIGHT_MAX : atoi(val);
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
-        else if (!strcmp(key, "game_fps")) g_settings.frame_rate = atoi(val) == 60 ? 60 : 30;
+        else if (!strcmp(key, "game_fps")) {
+            int f = atoi(val);
+            g_settings.frame_rate = f == 60 || f == 90 || f == 120 || f == 144 ? f : 30;
+        }
         else if (!strcmp(key, "frame_rate")) {
             // (before 2026-11-29 the presenting rate, the game running at half of it: 30 and 60 kept the game's speed
             // - 30 is its own now - and 90 or 120 sped it up, which the 60 FPS mod now does properly)
             int r = atoi(val);
             g_settings.frame_rate = r == 90 || r == 120 || r == 0 ? 60 : 30;
         }
-        else if (!strcmp(key, "mod_lod")) g_settings.mod_lod = atoi(val) != 0;
-        else if (!strcmp(key, "mod_light_fix")) g_settings.mod_light_fix = atoi(val) != 0;
-        else if (!strcmp(key, "color_filter")) g_settings.color_filter = atoi(val) != 0;
-        else if (!strcmp(key, "sharpening")) g_settings.sharpening = atoi(val) != 0;
-        else if (!strcmp(key, "fast_text")) g_settings.fast_text = atoi(val) != 0;
-        else if (!strcmp(key, "easy_superguard")) g_settings.easy_superguard = atoi(val) != 0;
-        else if (!strcmp(key, "cheat_999")) g_settings.cheat_999 = atoi(val) != 0;
         else if (!strcmp(key, "vsync")) {  // (before vsync_mode, which says more, when it's there)
             g_settings.vsync = atoi(val) != 0;
             g_settings.vsync_mode = g_settings.vsync ? VSYNC_MAILBOX : VSYNC_IMMEDIATE;
@@ -276,6 +270,8 @@ void settings_load(void) {
         else if (!strcmp(key, "infinite_energy")) g_settings.inf_energy = atoi(val) != 0;
         else if (!strcmp(key, "infinite_missiles")) g_settings.inf_missiles = atoi(val) != 0;
         else if (!strcmp(key, "infinite_power_bombs")) g_settings.inf_power_bombs = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_infinite_hp")) g_settings.cheat_inf_hp = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_max_coins")) g_settings.cheat_max_coins = atoi(val) != 0;
         else if (!strcmp(key, "unlock_hard")) g_settings.unlock_hard = atoi(val) != 0;
         else if (!strcmp(key, "wiimote")) g_settings.wiimote = atoi(val) != 0;
         else if (!strcmp(key, "wiimote_mid")) sscanf(val, "%f %f", &g_settings.wiimote_mid[0], &g_settings.wiimote_mid[1]);
@@ -394,7 +390,7 @@ void settings_load(void) {
     if (migrated) settings_save();
 }
 
-// The settings as ttydrecomp.ini has them, written through put: to the file, or to a buffer (Out.s) for the log
+// The settings as origamirecomp.ini has them, written through put: to the file, or to a buffer (Out.s) for the log
 typedef struct { FILE *f; char *s; size_t n, cap; } Out;
 static void put(void *ctx, const char *fmt, ...) {
     Out *o = ctx;
@@ -409,7 +405,7 @@ static void put(void *ctx, const char *fmt, ...) {
 }
 
 static void write_settings(void *o) {
-    put(o, "# TTYDRecomp settings (edited from the in-game menu: F1, or L3+R3 on a controller)\n");
+    put(o, "# OrigamiRecomp settings (edited from the in-game menu: F1, or L3+R3 on a controller)\n");
     put(o, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     put(o, "hud = %s\n", g_settings.hud == HUD_MIDDLE ? "middle" : g_settings.hud == HUD_21_9 ? "21:9" : "edges");
     put(o, "pause = %s\n", g_settings.pause == PAUSE_MIDDLE ? "middle" : "fill");
@@ -425,10 +421,6 @@ static void write_settings(void *o) {
     put(o, "movie_audio = %d\n", g_settings.movie_audio);
     put(o, "show_fps = %d\n", g_settings.show_fps);
     put(o, "game_fps = %d\n", g_settings.frame_rate);
-    put(o, "mod_lod = %d\nmod_light_fix = %d\ncolor_filter = %d\nsharpening = %d\n", g_settings.mod_lod,
-        g_settings.mod_light_fix, g_settings.color_filter, g_settings.sharpening);
-    put(o, "fast_text = %d\neasy_superguard = %d\ncheat_999 = %d\n", g_settings.fast_text, g_settings.easy_superguard,
-        g_settings.cheat_999);
     {
         static const char *const vm[] = {"mailbox", "fifo", "fifo_relaxed", "immediate"};
         put(o, "vsync = %d\nvsync_mode = %s\n", g_settings.vsync, vm[g_settings.vsync_mode & 3]);
@@ -457,6 +449,7 @@ static void write_settings(void *o) {
             g_settings.hint_seconds, g_settings.hint_on_l3, g_settings.inf_energy, g_settings.inf_missiles,
             g_settings.inf_power_bombs);
     put(o, "unlock_hard = %d\n", g_settings.unlock_hard);
+    put(o, "cheat_infinite_hp = %d\ncheat_max_coins = %d\n", g_settings.cheat_inf_hp, g_settings.cheat_max_coins);
     put(o, "wiimote = %d\nwiimote_mid = %.4f %.4f\nwiimote_area = %.2f\nwiimote_smooth = %.2f\n", g_settings.wiimote,
             g_settings.wiimote_mid[0], g_settings.wiimote_mid[1], g_settings.wiimote_area, g_settings.wiimote_smooth);
     if (g_settings.steam_controller_direct) put(o, "steam_controller_direct = 1\n");  // (written only when set)

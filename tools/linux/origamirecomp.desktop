@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=TTYDRecomp
+Name=OrigamiRecomp
 Comment=Metroid Prime Remastered, recompiled (bring your own game files)
-Exec=ttydrecomp
-Icon=ttydrecomp
+Exec=origamirecomp
+Icon=origamirecomp
 Categories=Game;
 Terminal=false

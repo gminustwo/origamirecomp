@@ -1,6 +1,6 @@
 // Builds the game code library (runtime/gamelib.h) on the player's machine, from their own game files: the generator
-// (tools/gen.py; shipped frozen as ttydgen/) turns exefs/main and exefs/sdk into C, the bundled compiler (zig/) builds
-// that into <game_dir>/ttydgame.*. The C and the objects are deleted afterwards.
+// (tools/gen.py; shipped frozen as origamigen/) turns exefs/main and exefs/sdk into C, the bundled compiler (zig/) builds
+// that into <game_dir>/origamigame.*. The C and the objects are deleted afterwards.
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>

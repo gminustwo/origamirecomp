@@ -360,18 +360,18 @@ static void style_init(void) {
     s.WindowPadding = ImVec2(28, 24); s.FramePadding = ImVec2(14, 8); s.ItemSpacing = ImVec2(14, 12);
     s.WindowBorderSize = 0; s.ScrollbarSize = 18; s.ScrollbarRounding = 8;
     theme::apply(s);
-    // the game's pause screens (theme.h mp_*): ImGui's own widgets - the Controls page's sliders and check boxes,
-    // buttons, fields - in their orange; the window, the tabs and the option rows are drawn (menu_render, tabs_body,
+    // the game's colors (theme.h mp_*): ImGui's own widgets - the Controls page's sliders and check boxes,
+    // buttons, fields - in its blues and gold; the window, the tabs and the option rows are drawn (menu_render, tabs_body,
     // option_rows.mm)
     ImVec4 *c = s.Colors;
     c[ImGuiCol_WindowBg] = theme::mp_bg;  // (the menu's own window: drawn, menu_render)
     c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_PopupBg] = ImVec4(0.03f, 0.025f, 0.02f, 0.98f);
+    c[ImGuiCol_PopupBg] = ImVec4(0.025f, 0.04f, 0.08f, 0.98f);
     c[ImGuiCol_Text] = theme::mp_text;
-    c[ImGuiCol_TextDisabled] = ImVec4(0.55f, 0.45f, 0.36f, 1);
+    c[ImGuiCol_TextDisabled] = ImVec4(0.46f, 0.52f, 0.62f, 1);
     c[ImGuiCol_FrameBg] = c[ImGuiCol_Button] = c[ImGuiCol_Header] = theme::mp_fill;
     c[ImGuiCol_FrameBgHovered] = c[ImGuiCol_ButtonHovered] = c[ImGuiCol_HeaderHovered] = theme::mp_fill_hot;
-    c[ImGuiCol_FrameBgActive] = c[ImGuiCol_ButtonActive] = c[ImGuiCol_HeaderActive] = ImVec4(0.75f, 0.32f, 0.08f, 0.95f);
+    c[ImGuiCol_FrameBgActive] = c[ImGuiCol_ButtonActive] = c[ImGuiCol_HeaderActive] = ImVec4(0.26f, 0.44f, 0.74f, 0.95f);
     c[ImGuiCol_CheckMark] = theme::mp_bright;
     c[ImGuiCol_SliderGrab] = theme::mp_line;
     c[ImGuiCol_SliderGrabActive] = theme::mp_bright;
@@ -379,8 +379,8 @@ static void style_init(void) {
     c[ImGuiCol_Separator] = ImVec4(theme::mp_line.x, theme::mp_line.y, theme::mp_line.z, 0.45f);
     c[ImGuiCol_Border] = ImVec4(theme::mp_line.x, theme::mp_line.y, theme::mp_line.z, 0.55f);
     c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0.25f);
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.45f, 0.18f, 0.05f, 0.9f);
-    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.70f, 0.30f, 0.08f, 1);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.20f, 0.32f, 0.55f, 0.9f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.30f, 0.46f, 0.76f, 1);
     c[ImGuiCol_ScrollbarGrabActive] = theme::mp_line;
     c[ImGuiCol_TableHeaderBg] = theme::mp_fill;
     // (tabs_body draws the tabs' shapes under ImGui's labels)
@@ -536,18 +536,22 @@ static void tab_display(void) {
     }
     opt_toggle("Show FPS", &g_settings.show_fps, false,
                "Shows the frame rate in the top right corner, and below it what each frame takes, in milliseconds: "
-               "GAME the game's world update, RENDER the game's drawing and TTYDRecomp's translation of it (the "
+               "GAME the game's world update, RENDER the game's drawing and OrigamiRecomp's translation of it (the "
                "CPU), GPU the graphics card's work. The largest is what holds the frame rate back - a frame at 60 "
                "fps has 16.7 ms.");
-    {   // (runtime/hle/game.c game_frame_rate, rt_mod: the 60 FPS mod's code; services/fs.c its battle file)
-        static const char *const rates[] = {"30 (original)", "60"};
-        int i = g_settings.frame_rate == 60 ? 1 : 0;
-        if (opt_choice("Frame rate", &i, rates, 2, 0,
-                       "30: the game's own frame rate.\n\n60: Fl4sh's 60 FPS mod, built in - the game itself runs at "
-                       "60 frames a second, at its normal speed: smoother movement, camera and animations. Text "
-                       "prints at its usual pace (the mod's text fix comes with it). The battle moves' timings for 60 "
-                       "change from the next start of the game.", false))
-            g_settings.frame_rate = i ? 60 : 30;
+    {   // (runtime/hle/game.c game_frame_rate, rt_mod MOD_FPS60 / MOD_FPS_FREE: tools/patches.py VARIANTS)
+        static const char *const rates[] = {"30 (original)", "60", "90", "120", "144"};
+        static const int fps[] = {30, 60, 90, 120, 144};
+        int i = 0;
+        for (int k = 0; k < 5; k++) if (g_settings.frame_rate == fps[k]) i = k;
+        if (opt_choice("Frame rate", &i, rates, 5, 0,
+                       "30: the game's own frame rate.\n\n60: the game itself runs at 60 frames a second, at its "
+                       "normal speed - smoother movement, camera and animations.\n\n90, 120, 144: as many frames a "
+                       "second, each stepping the game by the time it took (for a display that fast; V-Sync off or a "
+                       "display of that refresh rate). Applies at once.\n\nWork in progress above 30: movement, the "
+                       "camera, animations and text keep their speed, but some of the game's own timers count frames "
+                       "and run faster - the button hints come back sooner when Mario stands still.", false))
+            g_settings.frame_rate = fps[i];
     }
     // (runtime/nvn/vulkan/device.c present_mode; the swapchain is remade on a change)
     if (PRIME_OPTIONS) {  // (HDR's highlights come from patching Prime's tonemapper, hdr.c hdr_patch_tonemap: TTYD's
@@ -599,17 +603,6 @@ static void tab_display(void) {
         }
 
     }
-    // Fl4sh's mods for this game (GameBanana 515215), built in: runtime/hle/game.c rt_mod, tools/patches.py VARIANTS
-    opt_section("Fl4sh's mods");
-    opt_toggle("Level of detail", &g_settings.mod_lod, false,
-               "Fl4sh's Level of Detail mod: everything is drawn at its most detailed, however far away - no "
-               "simpler models or pop-in at a distance.");
-    opt_toggle("Color filter", &g_settings.color_filter, true,
-               "The game's own color filter over the picture. Off: Fl4sh's Disabled Color Filter - the colors as "
-               "drawn, without the filter's tint.");
-    opt_toggle("Sharpening filter", &g_settings.sharpening, true,
-               "The game's own sharpening of the picture. Off: Fl4sh's Disabled Sharpening Filter - softer, without "
-               "the sharpening's halos.");
     opt_section("Rendering");
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then the fixed heights; user
@@ -639,7 +632,7 @@ static void tab_display(void) {
             else g_settings.res_mode = RES_FIXED, g_settings.res_lines = g_res_lines[ri - 5];
         }
     }
-    // NVIDIA DLSS (runtime/nvn/dlss.h): offered when ttydrecomp_ngx.dll is next to the executable (Windows) or it was
+    // NVIDIA DLSS (runtime/nvn/dlss.h): offered when origamirecomp_ngx.dll is next to the executable (Windows) or it was
     // built in (Linux); it takes over from the upscaler and anti-aliasing below, which stay for when it can't run
     bool dl_on = false;
     if (dlss_compiled()) {
@@ -759,7 +752,7 @@ extern "C" const char *motion_direct(void);
 // Gameplay: Metroid Prime's own options (runtime/hle/game.c, motion.c), live
 // The Advanced tab (Eden's Graphics > Advanced and Extras, where they mean something for a recompiled game): the
 // present mode, texture filtering, the GPU's clocks, the graphics API, shaders. (Not here: Eden's GPU / DMA
-// accuracy, extended dynamic state, reactive flushing and its other emulation switches - TTYDRecomp runs the game's
+// accuracy, extended dynamic state, reactive flushing and its other emulation switches - OrigamiRecomp runs the game's
 // code itself, there's nothing to emulate there; Fast GPU Time - TTYD never times its GPU work, so a faster-looking
 // GPU changes nothing; Memory Layout - see runtime/kernel.c GetInfo 6.)
 static void tab_advanced(void) {
@@ -808,10 +801,10 @@ static void tab_advanced(void) {
         for (int i = 0; i < 3; i++) if (api_v[i] == g_settings.renderer) ai = i;
         char d[700];
         snprintf(d, sizeof d,
-                 "How TTYDRecomp talks to your graphics card. Vulkan runs best and has every feature. OpenGL is for "
+                 "How OrigamiRecomp talks to your graphics card. Vulkan runs best and has every feature. OpenGL is for "
                  "graphics cards and drivers without Vulkan (such as the GeForce GTX 400 / 500 series): it runs the "
                  "same game, without HDR, NVIDIA DLSS or AMD FSR 3 / 4, and needs OpenGL 4.5. Auto: Vulkan where it "
-                 "works, else OpenGL.\n\nApplies the next time TTYDRecomp starts.\n\nIn use: %s", vk_api_status());
+                 "works, else OpenGL.\n\nApplies the next time OrigamiRecomp starts.\n\nIn use: %s", vk_api_status());
         if (opt_choice("Graphics API", &ai, api, 3, 0, d)) g_settings.renderer = api_v[ai];
     }
 #endif
@@ -821,7 +814,7 @@ static void tab_advanced(void) {
         char d[900];
         snprintf(d, sizeof d,
                  "Builds the game's shaders while the start screen is up: everything you've already seen, and the "
-                 "shaders of the rest of the game that come with TTYDRecomp (their code read from your own game "
+                 "shaders of the rest of the game that come with OrigamiRecomp (their code read from your own game "
                  "files). Without it, a shader is built the first time it's needed in a session, and whatever uses it "
                  "is missing for a moment - the pop-in and hitch as you walk into a room.\n\nThe first start takes a "
                  "while longer (a minute or more on a Steam Deck; B plays at once, the rest loads while you play), "
@@ -833,33 +826,25 @@ static void tab_advanced(void) {
     opt_end();
 }
 
-// The Gameplay and Cheats tabs for TTYD (the ones below are Metroid Prime's: PRIME_OPTIONS)
-static void tab_gameplay_ttyd(void) {
-    opt_begin("##gameplay", ImGui::GetFontSize() / 34);
-    opt_section("Text");
-    if (opt_toggle("Faster text", &g_settings.fast_text, false,
-                   "Fl4sh's Faster Text Speed: text prints faster and can be skipped. At 60 FPS (Video tab) its "
-                   "speed fix is on by itself."))
-        settings_save();
-    opt_section("Battles");
-    if (opt_toggle("Easy Superguard", &g_settings.easy_superguard, false,
-                   "Fl4sh's Easy Superguard: a guard (A) counts as a Superguard (B)."))
-        settings_save();
-    opt_end();
-}
-
-static void tab_cheats_ttyd(void) {
+// This game's own Gameplay and Cheats tabs (Gameplay: nothing in it yet, so not shown - the tab list below; the ones
+// below are Metroid Prime's: PRIME_OPTIONS)
+static void tab_gameplay_origami(void) {}
+static void cheat_files_section(void);
+static void tab_cheats_origami(void) {  // (runtime/hle/game.c cheats_frame)
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
     opt_section("Mario");
-    if (opt_toggle("999 of everything", &g_settings.cheat_999, false,
-                   "Fl4sh's 999+ Everything: 999 coins, BP, Star Pieces and Pianta coins, and 99 Star Points and "
-                   "Shine Sprites, kept full while it's on. They stay in your save once saved."))
+    if (opt_toggle("Infinite HP", &g_settings.cheat_inf_hp, false,
+                   "Mario's HP stays at its most: damage in battles and out of them takes nothing that lasts."))
         settings_save();
+    if (opt_toggle("Max coins", &g_settings.cheat_max_coins, false,
+                   "999,999 coins, kept full while it's on. They stay in your save once saved."))
+        settings_save();
+    cheat_files_section();
     opt_end();
 }
 
 static void tab_gameplay(void) {
-    if (!PRIME_OPTIONS) { tab_gameplay_ttyd(); return; }
+    if (!PRIME_OPTIONS) { tab_gameplay_origami(); return; }
     opt_begin("##gameplay", ImGui::GetFontSize() / 34);
     opt_section("Camera");
     {
@@ -909,7 +894,7 @@ static void tab_gameplay(void) {
         char d[700];
         snprintf(d, sizeof d, "Your Discord profile shows what you're playing: the world Samus is in, your item "
                               "percentage and how long you've played, as games with Discord support do.\n\n"
-                              "Needs the Discord app running on this computer: TTYDRecomp tells it, and nothing "
+                              "Needs the Discord app running on this computer: OrigamiRecomp tells it, and nothing "
                               "else. Turning this off clears it at once.\n\n%s", discord_status_text());
         if (opt_toggle("Discord status", &g_settings.discord, true, d)) settings_save();
     }
@@ -1062,8 +1047,8 @@ static void tab_mods(void) {
         "Mods made for the Switch emulators (Ryujinx, yuzu and its successors) or a modded Switch: game file mods from "
         "GameBanana and similar sites, and Atmosphere cheat files.\n\nTo add one, open the mods folder (below) and "
         "unpack the mod's archive into a folder of its own there. Its romfs or cheats folder can be right inside that "
-        "folder, or where an archive for the Switch's SD card has it (atmosphere\\contents\\0100ECD018EBE000\\romfs); "
-        "TTYDRecomp finds it either way. Mods made for version 1.0.1 of Paper Mario: The Thousand-Year Door.";
+        "folder, or where an archive for the Switch's SD card has it (atmosphere\\contents\\0100A3900C3E2000\\romfs); "
+        "OrigamiRecomp finds it either way. Mods made for version 1.0.1 of Paper Mario: The Origami King.";
     int n = mods_count(), move_from = -1, move_to = -1;  // (a move: after the rows - the row keeps its id, and the cursor)
     if (!n) opt_action("No mods in the mods folder", "", how, false);
     for (int i = 0; i < n; i++) {
@@ -1107,14 +1092,14 @@ static void tab_mods(void) {
         }
     }
     if (move_from >= 0) { mods_move(move_from, move_to); settings_save(); }
-    if (opt_button("Open the mods folder", n ? how : "Opens the mods folder, in TTYDRecomp's folder: where mods go."))
+    if (opt_button("Open the mods folder", n ? how : "Opens the mods folder, in OrigamiRecomp's folder: where mods go."))
         open_mods_folder();
     opt_section("Texture mods");
     {   // (runtime/nvn/vulkan/texmods.c)
         char d[1100];
         snprintf(d, sizeof d,
                  "Draws image files from the mods folder in place of the game's own textures: texture packs made for "
-                 "Paper Mario: The Thousand-Year Door. Each file is named after the texture it replaces, the way Dump textures "
+                 "Paper Mario: The Origami King. Each file is named after the texture it replaces, the way Dump textures "
                  "names them (tex_<size>_<name>), in any folders under mods. PNG, or DDS (BC1 to BC7: smaller and "
                  "faster for big packs); bigger than the original is fine. Packs for the GameCube or Wii game "
                  "(Dolphin's) don't fit Remastered's models.\n\nFrom the next start. Found: %d replacement texture%s.",
@@ -1173,7 +1158,7 @@ static void cheat_files_section(void) {
 }
 
 static void tab_cheats(void) {
-    if (!PRIME_OPTIONS) { tab_cheats_ttyd(); return; }
+    if (!PRIME_OPTIONS) { tab_cheats_origami(); return; }
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
     opt_section("Hints");
     {   // (settings.c g_hint_waits: the game's own, 1 s, 30 s, 1..30 min)
@@ -1265,7 +1250,7 @@ static void tab_audio(void) {
     }
     opt_toggle("Room reverb", &g_settings.reverb, true,
                "The game's echo in caves, ruins and big rooms.");
-    // (LAS Recomp's "Movie audio" - Link's Awakening's opening and ending - isn't shown; ttydrecomp.ini movie_audio
+    // (LAS Recomp's "Movie audio" - Link's Awakening's opening and ending - isn't shown; origamirecomp.ini movie_audio
     // still mutes Metroid Prime's movies, the game over one among them)
     opt_section("Controller");
     opt_toggle("Rumble", &g_settings.rumble, true, "The game's rumble on the controller (missiles, damage...).");
@@ -1289,7 +1274,7 @@ static void tab_audio(void) {
     opt_end();
 }
 
-// Quit: back to the start screen (the game reboots to it - TTYDRecomp's own since 2026-10-23; e12a7f6 had a
+// Quit: back to the start screen (the game reboots to it - OrigamiRecomp's own since 2026-10-23; e12a7f6 had a
 // "Restart Game" here while it was still LAS Recomp's) or out to the desktop. Each asks first (progress since the
 // last save is lost); B / Esc or Cancel backs out.
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (RT_REBOOT_TITLE = 2: the start screen)
@@ -1299,8 +1284,8 @@ static void tab_quit(float scale, bool in_game) {
         ask = 0;
     const char *lost = in_game ? "\n\nProgress since your last save is lost." : "";
     char d1[200], d2[200];
-    snprintf(d1, sizeof d1, "Leaves the game for the TTYDRecomp start screen (PLAY starts it again).%s", lost);
-    snprintf(d2, sizeof d2, "Closes TTYDRecomp.%s", lost);
+    snprintf(d1, sizeof d1, "Leaves the game for the OrigamiRecomp start screen (PLAY starts it again).%s", lost);
+    snprintf(d2, sizeof d2, "Closes OrigamiRecomp.%s", lost);
     opt_begin("##quit", scale);
     opt_section("Quit");
     if (!ask) {
@@ -1474,7 +1459,7 @@ static void open_file(const char *path) {  // (its own program: a text editor fo
 }
 
 static void tab_report(bool in_game) {
-    static ReportForm f;  // (kept while TTYDRecomp runs: closing the menu doesn't lose what was typed)
+    static ReportForm f;  // (kept while OrigamiRecomp runs: closing the menu doesn't lose what was typed)
     static bool own_copy, log_ok, setup_filled, shot_test = getenv("LARECOMP_REPORT_TEST") != NULL;
     static int log_sel = -1, was_state = -1;
     if (!setup_filled) {
@@ -1513,7 +1498,7 @@ static void tab_report(bool in_game) {
     text_row("What happened", f.what, sizeof f.what, "What you saw or heard, and what you expected instead.");
     text_row("Where and how", f.where, sizeof f.where, "Where, and how to make it happen: the room (the map names it) or the "
              "menu, cutscene or start screen, and the moment. Does it happen every time? The steps to get there help a lot.");
-    text_row("Your setup", f.setup, sizeof f.setup, "Filled in from what TTYDRecomp knows: your controller, whether you "
+    text_row("Your setup", f.setup, sizeof f.setup, "Filled in from what OrigamiRecomp knows: your controller, whether you "
              "started it from Steam, your display, the frame rate, HDR, the upscaler, mods and your graphics card. Add your "
              "CPU, the aspect ratio you play at, or anything else that may matter.");
 
@@ -1529,26 +1514,26 @@ static void tab_report(bool in_game) {
         std::string which = logs[i].this_run ? "the log of the run you're in now"
                                              : "last written " + when_text(logs[i].modified);
         snprintf(desc, sizeof desc, "%s - %s. Send the log of the run where the problem happened: each start of "
-                 "TTYDRecomp renames the last log to ttydrecomp.previous.log and begins a new one, so after a crash or "
+                 "OrigamiRecomp renames the last log to origamirecomp.previous.log and begins a new one, so after a crash or "
                  "a freeze it's the run before's. It's sent along with the report, always, with your home folder written "
                  "as ~ in it.", logs[i].name, which.c_str());
         if (opt_radio(label, log_sel == i, desc)) log_sel = i;
     }
     if (!nlogs) {
         opt_disable_next();
-        opt_action("No log found", "", "TTYDRecomp writes no log file in this run (it was started from a terminal, or "
+        opt_action("No log found", "", "OrigamiRecomp writes no log file in this run (it was started from a terminal, or "
                    "with what it prints sent elsewhere), and there's none from an earlier run. A report can't be sent "
-                   "without one: start TTYDRecomp the usual way, make the problem happen, then report it.");
+                   "without one: start OrigamiRecomp the usual way, make the problem happen, then report it.");
     } else if (opt_action("Open the log", "", "Opens the chosen log, so you can see what's sent.")) {
         open_file(logs[log_sel].path);
     }
 
     opt_section("Before you send it");
     if (opt_check("My own copy of the game, v1.0.1", own_copy, "", "I'm playing my own copy of Paper Mario: "
-                  "The Thousand-Year Door for Nintendo Switch, version 1.0.1."))
+                  "The Origami King for Nintendo Switch, version 1.0.1."))
         own_copy = !own_copy;
     if (opt_check("The log is from the problem's run", log_ok, "", "The log chosen above is from the run where the "
-                  "problem happened, not from a later start of TTYDRecomp."))
+                  "problem happened, not from a later start of OrigamiRecomp."))
         log_ok = !log_ok;
     if (opt_check("I looked at the open issues", f.checked_issues, "", "This problem isn't on the open issues yet "
                   "(See the open issues, below, opens them in your browser). If it is, add to that one on GitHub instead."))
@@ -1570,8 +1555,8 @@ static void tab_report(bool in_game) {
     if (!log_ok) missing += "\n- the log check";
     static const char *const sign_desc = "The report goes on the project's GitHub Issues under your own GitHub account, "
         "so GitHub tells you when someone replies, and you can add screenshots or a video to it. Signing in shows a code: "
-        "TTYDRecomp opens github.com/login/device in your browser (or open it on your phone) - enter the code there and "
-        "authorize TTYDRecomp. No GitHub account? Making one is free. The sign-in is kept only until TTYDRecomp closes.";
+        "OrigamiRecomp opens github.com/login/device in your browser (or open it on your phone) - enter the code there and "
+        "authorize OrigamiRecomp. No GitHub account? Making one is free. The sign-in is kept only until OrigamiRecomp closes.";
     if (!report_available()) {
         opt_disable_next();
         opt_action("Sign in with GitHub", "", "Sending from here isn't set up in this build. Use the form on GitHub, "
@@ -1587,7 +1572,7 @@ static void tab_report(bool in_game) {
         char desc[700];
         long left = (long)(rs.code_expires - time(NULL));
         snprintf(desc, sizeof desc, "Go to %s (in your browser, or on your phone), enter this code and authorize "
-                 "TTYDRecomp.%s It works for %ld more minutes. Select this to open the page again.", rs.verify_url,
+                 "OrigamiRecomp.%s It works for %ld more minutes. Select this to open the page again.", rs.verify_url,
                  clipped ? " The code is on the clipboard too." : "", left > 0 ? (left + 59) / 60 : 0);
         if (opt_action("Enter this code on GitHub", rs.user_code, desc)) SDL_OpenURL(rs.verify_url);
         if (opt_action("Cancel sign-in", "", "Stops signing in.")) report_sign_in_cancel();
@@ -1602,7 +1587,7 @@ static void tab_report(bool in_game) {
             report_send(&f);
         }
         if (opt_action("Sign out", rs.login[0] ? rs.login : "", "Forgets the GitHub sign-in now (it's forgotten anyway "
-                       "when TTYDRecomp closes)."))
+                       "when OrigamiRecomp closes)."))
             report_sign_out();
     } else if (rs.state == REP_SENDING) {
         opt_disable_next();
@@ -1864,7 +1849,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // Gameplay, Video, Audio, Controls, Mods, Cheats, Achievements, Completion, Report a bug, Quit
     static const int order[] = {6, 0, 7, 1, 8, 2, 5, 11, 12, 10, 9};  // (7, Advanced: was LAS Recomp's Cosmetics)
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT)
-        if ((i != 9 || !prelaunch) && (PRIME_OPTIONS || (i != 11 && i != 12)))  // (TTYD's own Gameplay, Cheats)
+        if ((i != 9 || !prelaunch) && (PRIME_OPTIONS || (i != 11 && i != 12 && i != 6)))  // (no Gameplay options yet)
             tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
@@ -1930,7 +1915,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 a.x += 2 * scale, b.x -= 2 * scale, b.y -= 3 * scale;
                 bool hot = lit || ImGui::IsItemHovered();
                 float cut = (b.y - a.y) * 0.32f;
-                ImVec4 fill = open ? theme::mp_fill_hot : hot ? ImVec4(0.46f, 0.18f, 0.05f, 0.88f) : theme::mp_fill;
+                ImVec4 fill = open ? theme::mp_fill_hot : hot ? ImVec4(0.16f, 0.26f, 0.46f, 0.88f) : theme::mp_fill;
                 if (!t.on) fill.w *= 0.45f;
                 tsplit.SetCurrentChannel(tdl, 0);
                 theme::chamfer_fill(tdl, a, b, cut, theme::u32(fill));

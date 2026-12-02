@@ -859,7 +859,8 @@ NVN(nvnWindowGetNumActiveTextures) { RET(WIN->active); }
 NVN(nvnWindowSetNumActiveTextures) { WIN->active = (int)A(1); }
 NVN(nvnWindowGetPresentInterval) { RET(WIN->interval); }
 NVN(nvnWindowSetPresentInterval) {
-    if (WIN->interval != (int)A(1)) LOG("[nvn] present interval %d -> %d\n", WIN->interval, (int)A(1));
+    if (WIN->interval != (int)A(1))
+        LOG("[nvn] present interval %d -> %d (from %llx)\n", WIN->interval, (int)A(1), (unsigned long long)c->x[30]);
     WIN->interval = (int)A(1);
 }
 NVN(nvnWindowSetCrop) { int *cr = WIN->crop; cr[0] = (int)A(1); cr[1] = (int)A(2); cr[2] = (int)A(3); cr[3] = (int)A(4); }

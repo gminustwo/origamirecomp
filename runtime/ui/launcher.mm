@@ -1,7 +1,7 @@
 // Start screen, shown before the game boots (user 2026-10-08, styled after Dusklight's launcher; TTYD's stage since
 // 2026-11-29 - theme.h, the curtains and the game's own pictures below): PLAY, SETTINGS, QUIT, game-files status at
 // the lower left. Nothing of the game ships
-// with TTYDRecomp: on first launch the user picks the folder with their own game files (v1.0.1), we check the main
+// with OrigamiRecomp: on first launch the user picks the folder with their own game files (v1.0.1), we check the main
 // module's build id, copy the files and build the game's data image; PLAY stays disabled until that worked. The
 // background is the game's opening movie (the storybook, from the user's files), on a loop.
 //
@@ -17,6 +17,7 @@
 #include <vector>
 #include <algorithm>
 #include <atomic>
+#include <thread>
 
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner)
@@ -59,11 +60,11 @@ bool vk_preload_progress(int *done, int *total);
 void vk_preload_seed_progress(int *done, int *total);  // (its first step: the shipped shader list's programs found)
 }
 
-static const uint8_t BUILD_ID[8] = {0x0e, 0xff, 0xe4, 0xaf, 0x1d, 0xec, 0x3a, 0x79};  // Paper Mario: The Thousand-Year Door v1.0.1 main
+static const uint8_t BUILD_ID[8] = {0xe7, 0x43, 0x95, 0xf0, 0x66, 0xfd, 0x8c, 0xcb};  // Paper Mario: The Origami King v1.0.1 main
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
-// it): v<major>.<minor>.<patch>. (LAS Recomp's start screen asked its GitHub releases for updates; TTYDRecomp has none yet,
+// it): v<major>.<minor>.<patch>. (LAS Recomp's start screen asked its GitHub releases for updates; OrigamiRecomp has none yet,
 // so nothing is asked.)
-#define LARECOMP_VERSION "v0.0.1n"
+#define LARECOMP_VERSION "v0.0.1c"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (the log's first line: runtime/main.c)
 extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go
@@ -195,7 +196,7 @@ static void set_failure(int k, const std::string &detail = "") {
         "Game packages (NSP, XCI) can't be used: choose the folder that holds the game's extracted exefs and romfs "
         "folders, or a .nup package of the game.",
         "Make sure there's about 16 GB free and try again.",
-        "TTYDRecomp needs version 1.0.1 of the game: install its update (in Ryujinx: right-click the game, Manage "
+        "OrigamiRecomp needs version 1.0.1 of the game: install its update (in Ryujinx: right-click the game, Manage "
         "Title Updates) before extracting the game's data.",
         "Some of the game's files are missing. Extract the game's romfs again (in Ryujinx: right-click the game, "
         "Extract Data -> RomFS) and choose that folder.",
@@ -220,7 +221,7 @@ static bool is_dir(const std::string &p) {
 
 // exefs: the folder with main and main.npdm; romfs: the folder with mobj (one of the game's data folders). Found
 // in the picked folder or a few levels below it (some folder layouts nest them). unusable: game packages there (NSP,
-// XCI, NSZ, XCZ, NCA), which TTYDRecomp doesn't read.
+// XCI, NSZ, XCZ, NCA), which OrigamiRecomp doesn't read.
 static void find_game(const std::string &dir, int depth, std::string &exefs, std::string &romfs, bool &unusable) {
     if (depth > 4 || (!exefs.empty() && !romfs.empty())) return;
     if (exefs.empty() && file_exists(dir + "/main") && file_exists(dir + "/main.npdm")) exefs = dir;
@@ -291,11 +292,11 @@ static float extract_progress(void) {
 static std::string g_prepare_source;  // headless setup's validated source
 static bool note_setup_source(void) {
     if (g_prepare_source.empty()) return true;
-    FILE *f = fopen(".ttydrecomp-setup-source.tmp", "wb");
+    FILE *f = fopen(".origamirecomp-setup-source.tmp", "wb");
     if (!f) return false;
     bool ok = fwrite(g_prepare_source.data(), 1, g_prepare_source.size(), f) == g_prepare_source.size();
     ok = fclose(f) == 0 && ok;
-    return ok && plat_replace_file(".ttydrecomp-setup-source.tmp", ".ttydrecomp-setup-source");
+    return ok && plat_replace_file(".origamirecomp-setup-source.tmp", ".origamirecomp-setup-source");
 }
 
 static bool build_game_code(void) {
@@ -346,7 +347,7 @@ static bool take_copy(const std::string &from) {
 }
 
 // A .nup game package (runtime/nup.c: the game's files packed, nothing encrypted) chosen instead of the folders: its
-// v1.0.1 title's exefs and romfs unpacked into TTYDRecomp's copy, as a folder's are copied, then the same checks
+// v1.0.1 title's exefs and romfs unpacked into OrigamiRecomp's copy, as a folder's are copied, then the same checks
 static void nup_progress(uint64_t done, uint64_t total) { g_total = total, g_done = done; }
 static bool take_package(const std::string &path) {
     rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
@@ -437,7 +438,7 @@ static void prepare_game(void) {
         if (!m.empty()) { set_failure(FAIL_MISSING, m); goto done; }
     }
     {
-        // (the picked folder can't be TTYDRecomp's own copy: setting up again deletes that first)
+        // (the picked folder can't be OrigamiRecomp's own copy: setting up again deletes that first)
         char a[4096], b[4096];
         mkdir(g_root.c_str(), 0755);
         if (realpath(exefs.c_str(), a) && realpath(g_root.c_str(), b) && !strncmp(a, b, strlen(b)) &&
@@ -445,7 +446,7 @@ static void prepare_game(void) {
             set_failure(FAIL_NOT_FOUND);
             goto done;
         }
-        // another TTYDRecomp's folder picked (an earlier version unpacked elsewhere): its files as set up there, and its
+        // another OrigamiRecomp's folder picked (an earlier version unpacked elsewhere): its files as set up there, and its
         // saves where this copy has none (its settings were read already: the window's)
         std::string dir = parent_dir(exefs);
         if (parent_dir(romfs) == dir && check_copied_files(dir).empty()) {
@@ -509,7 +510,7 @@ extern "C" int prime_prepare(const char *source) {
     g_job_hint.clear();
     remove_package_setup();
     std::string stamp = setup_source(source), previous;
-    if (FILE *f = fopen(".ttydrecomp-setup-source", "rb")) {
+    if (FILE *f = fopen(".origamirecomp-setup-source", "rb")) {
         char buf[1024]; size_t n;
         while ((n = fread(buf, 1, sizeof buf, f))) previous.append(buf, n);
         fclose(f);
@@ -518,7 +519,7 @@ extern "C" int prime_prepare(const char *source) {
         (!is_dir(g_root + "/romfs") || missing_game_data(g_root + "/romfs").empty())) {
         if (prime_game_ready(g_root.c_str())) {
             const char *ini = getenv("LARECOMP_SETTINGS");
-            if (!ini || !*ini) ini = "user/ttydrecomp.ini";
+            if (!ini || !*ini) ini = "user/origamirecomp.ini";
             if (!file_exists(ini)) { settings_load(); settings_save(); }
             if (!file_exists(ini)) return 1;
             return printf("progress 1.0000 Game files ready.\n") < 0 || fflush(stdout) ? 1 : 0;
@@ -551,7 +552,7 @@ extern "C" int prime_prepare(const char *source) {
             if (failed) fprintf(stderr, "[setup] %s: %s\n", job.c_str(), hint.c_str());
             if (failed || !prime_game_ready(g_root.c_str()) || !note_setup_source()) return 1;
             const char *ini = getenv("LARECOMP_SETTINGS");
-            if (!ini || !*ini) ini = "user/ttydrecomp.ini";
+            if (!ini || !*ini) ini = "user/origamirecomp.ini";
             if (!file_exists(ini)) { settings_load(); settings_save(); }
             if (!file_exists(ini)) return 1;
             return printf("progress 1.0000 Game files ready.\n") < 0 || fflush(stdout) ? 1 : 0;
@@ -680,21 +681,28 @@ static void bg_update(void) {
     g_bg_w = BG_W, g_bg_h = BG_H;
 }
 
-// ------------------------------------------------------------------ the game's own pictures, and its stage
-// From the player's romfs (runtime/game_art.h), loaded when the game files are there: the title logo (the English
-// one), the white glove that points at what's selected in the game's menus, the stage curtain's velvet (its folds
-// painted in) and the gold Crystal Star of the file select. Without them (no game files yet) the start screen draws
-// its own curtain and the title as text.
-enum { ART_LOGO, ART_GLOVE, ART_FOLDS, ART_STAR, ART_N };
+// ------------------------------------------------------------------ the game's own pictures, and the festival
+// From the player's romfs (runtime/game_art.h), loaded when the game files are there: the title logo in the game's
+// language (ui/title/TitleLogo.bfres keeps one per language, TitleLogo.<code>.bntx), the red corner brackets the
+// game's menus put around what's selected, and the title screen's five pictures of Toad Town and Peach's Castle
+// (ui/title/Title.bfres, 3840 x 2160), shown one after another behind the start screen (pics_draw). Without them (no
+// game files yet) the start screen draws a festival sky and the title as text.
+enum { ART_LOGO, ART_CURSOR, ART_N };
 static struct { uint64_t id; int w, h; } g_art[ART_N];
 #define ART_TEX(i) ((ImTextureID)g_art[i].id)
+enum { N_PICS = 5 };
+static struct { uint64_t id; int w, h; } g_pic[N_PICS];
+static GameArt g_pic_px[N_PICS];             // decoded on a thread of their own, uploaded on the next frame
+static std::atomic<int> g_pic_state[N_PICS];  // 0 not asked, 1 decoding, 2 decoded, 3 on the GPU (or not there)
+static std::thread g_pic_thread;
+static double g_pics_t0 = -1;                 // the first picture's first frame (seconds)
 
 static void art_load(void) {
-    static const struct { const char *file, *name; } src[ART_N] = {
-        {"ui/demo/Title_Logo.bfres.zst", "TitleLogo_Global"},
-        {"ui/cmn/Cursor_Finger1.bfres.zst", "Cursor_Finger1"},
-        {"ui/cmn/OFF_d_maku_center.bfres.zst", "CurtainCenter"},
-        {"ui/demo/SaveSlot.bfres.zst", "s_gold"},
+    char logo[64];
+    snprintf(logo, sizeof logo, "TitleLogo.%s.bntx/lg_UI_TitleLogo", settings_language());
+    const struct { const char *file, *name; } src[ART_N] = {
+        {"ui/title/TitleLogo.bfres.zst", logo},
+        {"ui/cmn/Cursor.bfres.zst", "Cursor"},
     };
     if (getenv("LARECOMP_NO_GAME_ART")) return;  // (test: the start screen as it is before the game files are set up)
     uint64_t t0 = plat_now_ns();
@@ -709,23 +717,84 @@ static void art_load(void) {
         got += g_art[i].id != 0;
     }
     fprintf(stderr, "[launcher] the game's pictures: %d of %d (%.0f ms)\n", got, ART_N, (plat_now_ns() - t0) / 1e6);
+    if (g_pic_thread.joinable() || g_pic_state[0]) return;
+    for (int i = 0; i < N_PICS; i++) g_pic_state[i] = 1;
+    std::string title = g_root + "/romfs/ui/title/Title.bfres.zst";
+    g_pic_thread = std::thread([title] {
+        static const char *const names[N_PICS] = {"picture_1", "picture_2", "picture_4", "picture_5", "picture_6"};
+        for (int i = 0; i < N_PICS; i++) {
+            if (!game_art_load(title.c_str(), names[i], &g_pic_px[i])) memset(&g_pic_px[i], 0, sizeof g_pic_px[i]);
+            g_pic_state[i] = 2;
+        }
+    });
+}
+
+// the pictures decoded since the last frame onto the GPU
+static void pics_upload(void) {
+    for (int i = 0; i < N_PICS; i++)
+        if (g_pic_state[i] == 2) {
+            if (g_pic_px[i].rgba) {
+                g_pic[i].id = vk_imgui_texture_rgba(g_pic_px[i].rgba, g_pic_px[i].w, g_pic_px[i].h);
+                g_pic[i].w = g_pic_px[i].w, g_pic[i].h = g_pic_px[i].h;
+            }
+            game_art_free(&g_pic_px[i]);
+            g_pic_state[i] = 3;
+        }
+}
+
+// The pictures behind the start screen, each PIC_S seconds, the next fading in over PIC_FADE_S; each drifts and
+// grows a little while it shows (alternately to the left and the right). Cover the window, keep the aspect.
+#define PIC_S 9.0
+#define PIC_FADE_S 1.8
+static void pic_draw(ImDrawList *dl, ImVec2 ds, int i, float age, int alpha) {
+    if (!g_pic[i].id || alpha <= 0) return;
+    float ia = (float)g_pic[i].w / g_pic[i].h, wa = ds.x / ds.y;
+    float uw = wa > ia ? 1.0f : wa / ia, vh = wa > ia ? ia / wa : 1.0f;  // (the part of the picture the window shows)
+    float z = 1.0f / (1.0f + 0.07f * age / (float)(PIC_S + PIC_FADE_S));  // (zooming in: less of it shows)
+    uw *= z, vh *= z;
+    float drift = (i & 1 ? 1 : -1) * (1 - z) * 0.5f;
+    ImVec2 uv0(0.5f - uw / 2 + drift, 0.5f - vh / 2), uv1(0.5f + uw / 2 + drift, 0.5f + vh / 2);
+    dl->AddImage((ImTextureID)g_pic[i].id, ImVec2(0, 0), ds, uv0, uv1, IM_COL32(255, 255, 255, alpha));
+}
+
+static bool pics_draw(ImDrawList *dl, ImVec2 ds) {
+    pics_upload();
+    int have[N_PICS], n = 0;
+    for (int i = 0; i < N_PICS; i++) if (g_pic[i].id) have[n++] = i;
+    if (!n) return false;
+    double now = ImGui::GetTime();
+    if (g_pics_t0 < 0) g_pics_t0 = now;
+    double t = now - g_pics_t0;
+    int k = (int)(t / PIC_S);
+    float in = (float)(t - k * PIC_S);  // (seconds into this picture's turn)
+    int cur = have[k % n], prev = have[(k + n - 1) % n];
+    if (k > 0 && in < PIC_FADE_S && prev != cur) {  // (the last one still under it while this one fades in)
+        pic_draw(dl, ds, prev, in + (float)PIC_S, 255);
+        pic_draw(dl, ds, cur, in, (int)(255 * (in / PIC_FADE_S)));
+    } else pic_draw(dl, ds, cur, in, 255);
+    return true;
 }
 
 static void art_free(void) {
     for (auto &a : g_art) vk_imgui_texture_free(a.id), a = {};
+    if (g_pic_thread.joinable()) g_pic_thread.join();
+    pics_upload();
+    for (int i = 0; i < N_PICS; i++) vk_imgui_texture_free(g_pic[i].id), g_pic[i] = {}, g_pic_state[i] = 0;
+    g_pics_t0 = -1;
 }
 
-// The stage: red curtains at the sides, a valance across the top with gold trim and tassels (TTYD is a play: its
-// chapters open on this stage). The side curtains open as the start screen comes up and close on PLAY.
-#define CURTAIN_OPEN_S 1.3
+// The festival: a string of paper pennants across the top (Toad Town's Origami Festival is strung with them), swaying a
+// little. The start screen fades in from white paper as it comes up and out to it on PLAY (curtain_open: the names are
+// TTYDRecomp's stage's, whose curtains did the same).
+#define CURTAIN_OPEN_S 0.9
 #define CURTAIN_CLOSE_S 0.55
 static double g_curtain_t0 = -1;   // the start screen's first frame (seconds)
-static double g_close_t0 = -1;     // PLAY chosen: the curtains closing, then the game
-static bool g_curtain_instant;     // (tests, autoplay: no opening or closing)
+static double g_close_t0 = -1;     // PLAY chosen: the fade to paper, then the game
+static bool g_curtain_instant;     // (tests, autoplay: no fading in or out)
 
 static float smooth01(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
 
-// How far the side curtains are open (0 closed - 1 open), now
+// How far the start screen has come in (0 white paper - 1 all there), now
 static float curtain_open(void) {
     if (g_curtain_instant) return 1;
     double now = SDL_GetTicksNS() / 1e9;
@@ -735,111 +804,47 @@ static float curtain_open(void) {
     return o;
 }
 
-// A strip of pleated velvet a..b, from the top down to ya (at a) / yb (at b): the curtain texture's u0..u1 across it
-// and its top v1 down it, or (without it) the pleat's light and shadow drawn
-static void velvet_strip(ImDrawList *dl, float a, float b, float ya, float yb, float u0, float u1, float v1, int light) {
-    if (g_art[ART_FOLDS].id) {
-        dl->AddImageQuad(ART_TEX(ART_FOLDS), ImVec2(a, 0), ImVec2(b, 0), ImVec2(b, yb), ImVec2(a, ya), ImVec2(u0, 0),
-                         ImVec2(u1, 0), ImVec2(u1, v1), ImVec2(u0, v1), IM_COL32(light, light, light, 255));
-        return;
-    }
-    // (a pleat: dark at both edges, lit a little left of its middle)
-    auto shade = [&](float u) {
-        float f = 0.5f + 0.5f * cosf((u - 0.42f) * 6.2831853f);
-        return IM_COL32((int)((60 + 110 * f) * light / 255), (int)((7 + 20 * f) * light / 255),
-                        (int)((10 + 22 * f) * light / 255), 255);
-    };
-    ImU32 ca = shade(u0), cb = shade(u1);
-    dl->PrimReserve(6, 4);
-    ImVec2 uv = dl->_Data->TexUvWhitePixel;
-    ImDrawIdx i0 = (ImDrawIdx)dl->_VtxCurrentIdx;
-    dl->PrimWriteVtx(ImVec2(a, 0), uv, ca);
-    dl->PrimWriteVtx(ImVec2(b, 0), uv, cb);
-    dl->PrimWriteVtx(ImVec2(b, yb), uv, cb);
-    dl->PrimWriteVtx(ImVec2(a, ya), uv, ca);
-    dl->PrimWriteIdx(i0), dl->PrimWriteIdx((ImDrawIdx)(i0 + 1)), dl->PrimWriteIdx((ImDrawIdx)(i0 + 2));
-    dl->PrimWriteIdx(i0), dl->PrimWriteIdx((ImDrawIdx)(i0 + 2)), dl->PrimWriteIdx((ImDrawIdx)(i0 + 3));
-}
-
-// A side curtain: pleats `pleat` wide from its inner edge `inner` out to the window's edge (dir -1: the left one).
-// Opening, the curtain slides out past the window's edge.
-static void side_curtain(ImDrawList *dl, float inner, int dir, ImVec2 ds, float pleat) {
-    float edge = dir < 0 ? 0 : ds.x;
-    for (float x = inner; dir < 0 ? x > edge : x < edge; x += dir * pleat) {
-        float a = dir < 0 ? x - pleat : x, b = a + pleat;
-        // (the pleat in 4 slices, so the drawn pleats without the texture shade smoothly)
-        for (int k = 0; k < 4; k++)
-            velvet_strip(dl, a + k * pleat / 4, a + (k + 1) * pleat / 4, ds.y, ds.y, k / 4.0f, (k + 1) / 4.0f, 1, 235);
-    }
-}
-
-// The valance's lower edge at x: a row of swags hanging between the tassels (swag: the width of one)
-static float valance_edge(float x, float top, float drop, float swag) {
-    float f = fmodf(x / swag, 1.0f);
-    return top + drop * sinf(f * 3.14159265f);
-}
-
-// The stage around the start screen (open: the side curtains, 0 closed - 1 open). side_w: a side curtain's width
-// when open; valance_h: how far down the valance hangs.
+// The pennants' string sags between posts a whole number of spans across the window; a pennant every PENNANT_GAP
+// along it, in the festival's colors, each a folded paper triangle (its two halves lit differently), hanging from the
+// string and swaying. *height: how far down the window they reach.
 static void draw_stage(ImDrawList *dl, ImVec2 ds, float s, float open, float *side_w, float *valance_h) {
-    float cw = 116 * s, vh = 58 * s, drop = 20 * s, pleat = 64 * s;
-    float w = cw + (ds.x * 0.5f + 2 * s - cw) * (1 - open);  // (closed: they meet in the middle)
-    *side_w = cw, *valance_h = vh + drop;
-    // the shadows the curtains cast on the stage
-    float sh = 46 * s;
-    ImU32 s0 = IM_COL32(10, 2, 2, 0), s1 = IM_COL32(10, 2, 2, 170);
-    dl->AddRectFilledMultiColor(ImVec2(w, 0), ImVec2(w + sh, ds.y), s1, s0, s0, s1);
-    dl->AddRectFilledMultiColor(ImVec2(ds.x - w - sh, 0), ImVec2(ds.x - w, ds.y), s0, s1, s1, s0);
-    side_curtain(dl, w, -1, ds, pleat);
-    side_curtain(dl, ds.x - w, 1, ds, pleat);
-    // the curtains' outer edges and hems in shadow, their inner edges catching the light
-    float e = 34 * s;
-    ImU32 d0 = IM_COL32(8, 0, 0, 0), d1 = IM_COL32(8, 0, 0, 150), h1 = IM_COL32(8, 0, 0, 120);
-    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(e, ds.y), d1, d0, d0, d1);
-    dl->AddRectFilledMultiColor(ImVec2(ds.x - e, 0), ImVec2(ds.x, ds.y), d0, d1, d1, d0);
-    for (float x0 : {0.0f, ds.x - w}) dl->AddRectFilledMultiColor(ImVec2(x0, ds.y * 0.7f), ImVec2(x0 + w, ds.y), d0, d0, h1, h1);
-    ImU32 l0 = IM_COL32(255, 130, 100, 0), l1 = IM_COL32(255, 130, 100, 45);
-    dl->AddRectFilledMultiColor(ImVec2(w - 7 * s, 0), ImVec2(w, ds.y), l0, l1, l1, l0);
-    dl->AddRectFilledMultiColor(ImVec2(ds.x - w, 0), ImVec2(ds.x - w + 7 * s, ds.y), l1, l0, l0, l1);
-
-    // the valance: pleated velvet down to a row of swags, a whole number of them across the window; its shadow first
-    int nswag = (int)fmaxf(3, roundf(ds.x / (210 * s)));
-    float swag = ds.x / nswag, vb = vh + drop;
-    dl->AddRectFilledMultiColor(ImVec2(0, vh), ImVec2(ds.x, vb + 26 * s), IM_COL32(10, 2, 2, 130), IM_COL32(10, 2, 2, 130),
-                                IM_COL32(10, 2, 2, 0), IM_COL32(10, 2, 2, 0));
-    int n = (int)fmaxf(1, ceilf(ds.x / pleat));
-    float pw = ds.x / n;
-    for (int i = 0; i < n; i++)
-        for (int k = 0; k < 4; k++) {  // (each pleat in 4 slices following the swags' curve)
-            float a = i * pw + k * pw / 4, b = a + pw / 4;
-            float ya = valance_edge(a, vh, drop, swag), yb = valance_edge(fminf(b, ds.x - 0.01f), vh, drop, swag);
-            velvet_strip(dl, a, b, ya, yb, k / 4.0f, (k + 1) / 4.0f, 0.3f, 215);
-        }
-    dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(ds.x, vh * 0.7f), d1, d1, d0, d0);  // (the top in shadow)
-    // gold braid along the swags (a dark line under it for depth, a highlight on it), tassels where they meet
-    const int seg = 24;
-    for (int pass = 0; pass < 3; pass++) {
-        float dy = pass == 0 ? 2.5f * s : pass == 1 ? 0 : -1.4f * s;
+    static const ImU32 colors[][2] = {  // (each: the lit half, the half in shadow)
+        {IM_COL32(236, 58, 52, 255), IM_COL32(186, 34, 38, 255)},   {IM_COL32(250, 150, 40, 255), IM_COL32(210, 108, 22, 255)},
+        {IM_COL32(252, 214, 60, 255), IM_COL32(214, 172, 30, 255)}, {IM_COL32(86, 196, 84, 255), IM_COL32(52, 150, 60, 255)},
+        {IM_COL32(64, 160, 236, 255), IM_COL32(38, 112, 196, 255)}, {IM_COL32(150, 96, 220, 255), IM_COL32(110, 64, 176, 255)},
+        {IM_COL32(244, 120, 176, 255), IM_COL32(204, 82, 140, 255)},
+    };
+    const float y0 = 14 * s, sag = 26 * s, gap = 46 * s, pw = 30 * s, ph = 40 * s;
+    int spans = (int)fmaxf(2, roundf(ds.x / (520 * s)));
+    float span = ds.x / spans, t = (float)ImGui::GetTime();
+    auto string_y = [&](float x) { float f = fmodf(x, span) / span; return y0 + sag * 4 * f * (1 - f); };
+    // the string: a shadow, then the cord
+    for (int pass = 0; pass < 2; pass++) {
         dl->PathClear();
-        for (int i = 0; i <= nswag * seg; i++) {
-            float x = ds.x * i / (nswag * seg);
-            dl->PathLineTo(ImVec2(x, valance_edge(fminf(x, ds.x - 0.01f), vh, drop, swag) + dy));
+        for (int i = 0; i <= 160; i++) {
+            float x = ds.x * i / 160;
+            dl->PathLineTo(ImVec2(x, string_y(fminf(x, ds.x - 0.01f)) + (pass ? 0 : 3 * s)));
         }
-        static const ImU32 col[3] = {IM_COL32(70, 30, 6, 200), IM_COL32(236, 186, 70, 255), IM_COL32(255, 236, 150, 190)};
-        static const float thick[3] = {6.5f, 5.0f, 1.6f};
-        dl->PathStroke(col[pass], 0, thick[pass] * s);
+        dl->PathStroke(pass ? IM_COL32(250, 246, 236, 255) : IM_COL32(10, 20, 40, 70), 0, (pass ? 2.2f : 3.0f) * s);
     }
-    for (int i = 0; i <= nswag; i++) {
-        float x = swag * i, y = vh, len = 30 * s, wt = 9 * s;
-        ImVec2 knot(x, y + 5 * s), a(x - wt, y + len), b(x + wt, y + len);
-        dl->AddTriangleFilled(ImVec2(x, y + 6 * s), b, a, IM_COL32(200, 140, 40, 255));  // the fringe
-        dl->AddTriangleFilled(ImVec2(x, y + 6 * s), ImVec2(x + wt * 0.35f, y + len), a, IM_COL32(236, 186, 70, 255));
-        dl->AddRectFilled(ImVec2(x - wt - 1 * s, y + len - 3 * s), ImVec2(x + wt + 1 * s, y + len), IM_COL32(150, 96, 24, 255),
-                          1.5f * s);
-        dl->AddCircleFilled(knot, 7.5f * s, IM_COL32(150, 96, 24, 255));  // the knot
-        dl->AddCircleFilled(knot, 6 * s, IM_COL32(240, 192, 78, 255));
-        dl->AddCircleFilled(ImVec2(knot.x - 2 * s, knot.y - 2 * s), 2.2f * s, IM_COL32(255, 244, 190, 255));
+    int n = (int)(ds.x / gap);
+    for (int i = 0; i <= n; i++) {
+        float x = (ds.x - n * gap) * 0.5f + i * gap;
+        if (fmodf(x, span) < gap * 0.4f || fmodf(x, span) > span - gap * 0.4f) continue;  // (not on the posts)
+        float y = string_y(x), sway = 0.10f * sinf(t * 1.3f + i * 0.9f) + 0.04f * sinf(t * 2.9f + i * 1.7f);
+        const ImU32 *c = colors[(i * 3 + i / 7) % 7];
+        ImVec2 l(x - pw / 2, y), r(x + pw / 2, y), tip(x + sinf(sway) * ph, y + cosf(sway) * ph);
+        ImVec2 mid((l.x + r.x) * 0.5f, y);
+        dl->AddTriangleFilled(ImVec2(l.x + 3 * s, l.y + 4 * s), ImVec2(r.x + 3 * s, r.y + 4 * s), ImVec2(tip.x + 3 * s, tip.y + 4 * s),
+                              IM_COL32(10, 20, 40, 60));  // (its shadow)
+        dl->AddTriangleFilled(l, mid, tip, c[0]);  // (the fold down its middle: two halves)
+        dl->AddTriangleFilled(mid, r, tip, c[1]);
+        dl->AddLine(mid, tip, IM_COL32(255, 255, 255, 70), 1.2f * s);
+        dl->AddRectFilled(ImVec2(l.x, y - 1.5f * s), ImVec2(r.x, y + 2.5f * s), IM_COL32(250, 246, 236, 255));  // (the fold over the cord)
     }
+    *side_w = 0;
+    *valance_h = y0 + sag + ph + 6 * s;
+    if (open < 1) dl->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(252, 250, 244, (int)(255 * (1 - open))));  // (white paper)
 }
 
 // Rotates what was drawn since vertex v0 about c (radians): the selected word tilting like a paper cut-out
@@ -866,7 +871,7 @@ extern "C" void menu_apply_window_requests(void *sdl_window);
 extern "C" int g_start_screen;  // runtime/hle/game.c: the start screen is up (no game loaded: don't read its memory)
 static float g_menu_gap = 0.35f;  // space under each item, in line heights
 
-// The first PLAY ever (settings.menu_tip_seen): a note on opening the TTYDRecomp menu in game (it isn't obvious),
+// The first PLAY ever (settings.menu_tip_seen): a note on opening the OrigamiRecomp menu in game (it isn't obvious),
 // OK starts the game. Returns true once OK is pressed. (LAS Recomp asked "authentic 16:9 or unlocked?" first; the
 // Aspect ratio setting only matters on windows wider than 16:9, so that isn't asked.)
 static bool g_tip_test;  // (LARECOMP_LAUNCHER_SHOT=<frame>:tip)
@@ -889,7 +894,7 @@ static bool menu_tip(float s) {
         static const char *const home[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
         static const char *const sticks[] = {"both sticks pressed in", "LS + RS pressed in", "L3 + R3"};
         ImGui::PushTextWrapPos(0);
-        ImGui::TextUnformatted("TTYDRecomp has its own menu: field of view, gyro aiming, resolution, controls and more.");
+        ImGui::TextUnformatted("OrigamiRecomp has its own menu: field of view, gyro aiming, resolution, controls and more.");
         ImGui::Spacing();
         int fam = bind_label_family() % 3;
         ImGui::Text("Open it in game with F1, or on a controller with %s (or the %s).", sticks[fam], home[fam]);
@@ -928,18 +933,18 @@ static void update_popup(float s) {
     int st = update_state(&u, NULL, msg, sizeof msg);
     ImGui::SetWindowFontScale(1.15f);
     ImGui::PushFont(g_font_menu);
-    ImGui::TextColored(theme::heading, "TTYDRecomp %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
+    ImGui::TextColored(theme::heading, "OrigamiRecomp %s", u.tag[0] == 'v' ? u.tag + 1 : u.tag);
     ImGui::PopFont();
     ImGui::PushTextWrapPos(0);
     if (u.name[0]) ImGui::TextUnformatted(u.name);
     ImGui::Spacing();
     if (st == UPD_FAILED) {
         ImGui::TextColored(theme::warn, "%s", msg);
-        ImGui::TextDisabled("TTYDRecomp is as it was. The release page has the download.");
+        ImGui::TextDisabled("OrigamiRecomp is as it was. The release page has the download.");
     } else {
         for (int i = 0; i < u.nnews; i++) ImGui::BulletText("%s", u.news[i]);
         ImGui::Spacing();
-        ImGui::TextDisabled(u.installs ? "Your game files, saves and settings stay. TTYDRecomp restarts by itself."
+        ImGui::TextDisabled(u.installs ? "Your game files, saves and settings stay. OrigamiRecomp restarts by itself."
                                        : "Download it from the release page (this copy can't update itself).");
     }
     ImGui::PopTextWrapPos();
@@ -1013,33 +1018,39 @@ static bool menu_item(const char *label, bool enabled, bool *hovered = NULL) {
     float fs = ImGui::GetFontSize(), t = (float)ImGui::GetTime(), edge = fs * 0.075f;
     // (Baloo 2's capitals sit from about 0.3 to 0.75 of its line)
     ImVec2 mid(at.x + sz.x * 0.5f, at.y + sz.y * 0.53f);
-    if (hot)  // the spotlight: a warm pool of light, brightest in the middle, no edge to it
+    if (hot)  // a soft white glow behind it, brightest in the middle, no edge to it
         for (int i = 0; i < 24; i++) {
             float k = sqrtf(1 - i / 24.0f);
-            dl->AddEllipseFilled(mid, ImVec2((sz.x * 0.62f + fs * 1.1f) * k, fs * 0.85f * k), IM_COL32(255, 214, 140, 4), 0, 48);
+            dl->AddEllipseFilled(mid, ImVec2((sz.x * 0.62f + fs * 1.1f) * k, fs * 0.85f * k), IM_COL32(255, 255, 250, 5), 0, 48);
         }
     int v0 = dl->VtxBuffer.Size;
-    if (!enabled) paper_text(dl, font, fs, at, IM_COL32(150, 138, 132, 255), IM_COL32(118, 106, 100, 255), label, edge, 120);
-    else if (hot)
-        paper_text(dl, font, fs, at, IM_COL32(255, 228, 90, 255), IM_COL32(246, 120, 28, 255), label, edge, 255,
-                   IM_COL32(112, 42, 8, 255));
-    else paper_text(dl, font, fs, at, IM_COL32(200, 44, 42, 255), IM_COL32(138, 20, 26, 255), label, edge);
+    if (!enabled) paper_text(dl, font, fs, at, IM_COL32(150, 156, 170, 255), IM_COL32(118, 124, 140, 255), label, edge, 120);
+    else if (hot)  // (the logo's red-orange)
+        paper_text(dl, font, fs, at, IM_COL32(255, 150, 60, 255), IM_COL32(226, 40, 36, 255), label, edge, 255,
+                   IM_COL32(70, 14, 10, 255));
+    else paper_text(dl, font, fs, at, IM_COL32(255, 255, 255, 255), IM_COL32(200, 218, 248, 255), label, edge, 255,
+                    IM_COL32(20, 32, 64, 255));
     if (hot) rotate_since(dl, v0, mid, -0.03f + 0.018f * sinf(t * 2.3f));
-    if (hot) {  // the glove, tapping toward the word as the game's does
-        float gh = fs * 0.95f, tap = (0.5f + 0.5f * sinf(t * 7.5f)) * gh * 0.12f;
-        if (g_art[ART_GLOVE].id) {
-            float gw = gh * g_art[ART_GLOVE].w / g_art[ART_GLOVE].h;
-            ImVec2 g0(at.x - gw - fs * 0.12f + tap, mid.y - gh * 0.5f), g1(g0.x + gw, g0.y + gh);
-            float d = gh * 0.06f;
-            dl->AddImage(ART_TEX(ART_GLOVE), ImVec2(g0.x + d, g0.y + d * 1.5f), ImVec2(g1.x + d, g1.y + d * 1.5f), ImVec2(0, 0),
-                         ImVec2(1, 1), IM_COL32(30, 6, 4, 90));
-            dl->AddImage(ART_TEX(ART_GLOVE), g0, g1);
-        } else {  // (no game files: a paper arrow)
-            float cx = at.x - fs * 0.32f + tap, ch = fs * 0.15f;
-            dl->AddTriangleFilled(ImVec2(cx - ch * 1.4f, mid.y - ch * 1.5f), ImVec2(cx + ch * 0.9f, mid.y),
-                                  ImVec2(cx - ch * 1.4f, mid.y + ch * 1.5f), IM_COL32(255, 251, 240, 255));
-            dl->AddTriangleFilled(ImVec2(cx - ch * 0.9f, mid.y - ch), ImVec2(cx + ch * 0.4f, mid.y),
-                                  ImVec2(cx - ch * 0.9f, mid.y + ch), IM_COL32(246, 150, 40, 255));
+    if (hot) {  // the game's cursor: red corner brackets around it, breathing in and out as the game's do
+        float pad = fs * (0.16f + 0.05f * (0.5f + 0.5f * sinf(t * 6.0f))), c = fs * 0.36f;
+        ImVec2 a0(at.x - pad - fs * 0.12f, mid.y - fs * 0.42f - pad), a1(at.x + sz.x + pad + fs * 0.08f, mid.y + fs * 0.40f + pad);
+        if (g_art[ART_CURSOR].id) {  // (its four quarters at the four corners)
+            for (int q = 0; q < 4; q++) {
+                bool rx = q & 1, by = q >> 1;
+                ImVec2 p0(rx ? a1.x - c : a0.x, by ? a1.y - c : a0.y);
+                ImVec2 uv0(rx ? 0.5f : 0, by ? 0.5f : 0);
+                dl->AddImage(ART_TEX(ART_CURSOR), ImVec2(p0.x + 2 * edge, p0.y + 2 * edge), ImVec2(p0.x + c + 2 * edge, p0.y + c + 2 * edge),
+                             uv0, ImVec2(uv0.x + 0.5f, uv0.y + 0.5f), IM_COL32(10, 20, 40, 90));
+                dl->AddImage(ART_TEX(ART_CURSOR), p0, ImVec2(p0.x + c, p0.y + c), uv0, ImVec2(uv0.x + 0.5f, uv0.y + 0.5f));
+            }
+        } else {  // (no game files: the brackets drawn)
+            float th = fs * 0.07f, l = c * 0.8f;
+            ImU32 red = IM_COL32(222, 36, 52, 255);
+            for (int q = 0; q < 4; q++) {
+                float x = q & 1 ? a1.x : a0.x, y = q >> 1 ? a1.y : a0.y, sx = q & 1 ? -1.0f : 1.0f, sy = q >> 1 ? -1.0f : 1.0f;
+                dl->AddRectFilled(ImVec2(fminf(x, x + sx * l), fminf(y, y + sy * th)), ImVec2(fmaxf(x, x + sx * l), fmaxf(y, y + sy * th)), red);
+                dl->AddRectFilled(ImVec2(fminf(x, x + sx * th), fminf(y, y + sy * l)), ImVec2(fmaxf(x, x + sx * th), fmaxf(y, y + sy * l)), red);
+            }
         }
     }
     if (g_menu_gap >= 0) ImGui::Dummy(ImVec2(0, sz.y * g_menu_gap));  // line spacing
@@ -1145,7 +1156,7 @@ static void reveal_folder(const std::string &dir) {
 
 static SDL_Window *g_launcher_win;
 static bool g_files_deleted;  // set here: the start screen goes back to setting the game files up
-// Prelaunch, "Saves": where TTYDRecomp's save is, and a save imported from a Switch emulator or a folder
+// Prelaunch, "Saves": where OrigamiRecomp's save is, and a save imported from a Switch emulator or a folder
 // (runtime/saveimport.c) - the current one moved aside as a backup, listed with the others to go back to.
 // LARECOMP_LAUNCHER_SHOT=<frame>:askimport (test): the list; :askimport<n> the question for its n-th; :import<n> that
 // one imported, as if Import was chosen.
@@ -1174,7 +1185,7 @@ static std::string save_label(const FoundSave &s) {  // "Eden (joe) - Feb 6, 202
     return l + " - " + when(s.mtime) + " - " + sz;
 }
 
-static bool own_save(void) {  // (TTYDRecomp has a save: what an import moves aside)
+static bool own_save(void) {  // (OrigamiRecomp has a save: what an import moves aside)
     std::string d = std::string(saves_dir()) + "/save_0";
     DIR *dir = opendir(d.c_str());
     bool any = false;
@@ -1204,7 +1215,7 @@ static void saves_section(float sc) {
         }
     };
     ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("TTYDRecomp's save is in %s", saves_dir());
+    ImGui::TextDisabled("OrigamiRecomp's save is in %s", saves_dir());
     ImGui::PopTextWrapPos();
     if (ImGui::Button("Show save folder")) {
         mkdir(saves_dir(), 0755);
@@ -1232,7 +1243,7 @@ static void saves_section(float sc) {
         pthread_mutex_unlock(&g_lock);
         if (!pick.empty()) {
             if (saves_from_folder(pick.c_str(), &chosen)) ask = true, has_own = own_save();
-            else result = "No Paper Mario: The Thousand-Year Door save in " + pick + " (its data00_0.bin and cf.bin).", result_failed = true;
+            else result = "No Paper Mario: The Origami King save in " + pick + " (its data00.bin and cf.bin).", result_failed = true;
         }
     }
     if (!result.empty()) {
@@ -1248,10 +1259,10 @@ static void saves_section(float sc) {
         ImGui::PopFont();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + fminf(760 * sc, vs.x * 0.85f));
         if (!nfound)
-            ImGui::TextDisabled("No Paper Mario: The Thousand-Year Door saves found in Ryujinx, yuzu, suyu, Sudachi, Citron, Eden or "
+            ImGui::TextDisabled("No Paper Mario: The Origami King saves found in Ryujinx, yuzu, suyu, Sudachi, Citron, Eden or "
                                 "torzu.");
         else
-            ImGui::TextDisabled("Paper Mario: The Thousand-Year Door saves found on this computer, latest first:");
+            ImGui::TextDisabled("Paper Mario: The Origami King saves found on this computer, latest first:");
         ImGui::Spacing();
         for (int i = 0; i < nfound; i++) {
             ImGui::PushID(i);
@@ -1287,10 +1298,10 @@ static void saves_section(float sc) {
         ImGui::TextDisabled("%s", chosen.dir);
         ImGui::Spacing();
         if (has_own) {
-            ImGui::Text("It replaces TTYDRecomp's save - every slot in it.");
+            ImGui::Text("It replaces OrigamiRecomp's save - every slot in it.");
             ImGui::TextDisabled("Yours is kept: moved aside, and listed under Import a save to go back to.");
         } else {
-            ImGui::Text("TTYDRecomp has no save yet: this becomes it.");
+            ImGui::Text("OrigamiRecomp has no save yet: this becomes it.");
         }
         ImGui::Spacing();
         if (ImGui::Button("Import", ImVec2(220 * sc, 0))) {
@@ -1331,7 +1342,7 @@ static void prelaunch_tab(float sc) {
         ImGui::PushFont(g_font_menu);
         ImGui::TextColored(theme::warn, "Are you sure?");
         ImGui::PopFont();
-        ImGui::Text("This deletes TTYDRecomp's copy of the game files (%.1f GB).", gb);
+        ImGui::Text("This deletes OrigamiRecomp's copy of the game files (%.1f GB).", gb);
         ImGui::TextDisabled("Saves and settings are kept. Your own game files aren't touched.");
         if (rt_dev_mode()) {  // (a source checkout: the files are the project's own extracted/)
             bool abs = !g_root.empty() && (g_root[0] == '/' || (g_root.size() > 1 && g_root[1] == ':'));
@@ -1341,7 +1352,7 @@ static void prelaunch_tab(float sc) {
         ImGui::Spacing();
         if (ImGui::Button("Delete", ImVec2(220 * sc, 0))) {
             bool ok = rt_remove_game_files(g_root.c_str());  // (runtime/paths.c: only what the extraction made)
-            set_job(ok ? "Game files deleted." : "Could not delete the game files (not in TTYDRecomp's data folder?).", !ok);
+            set_job(ok ? "Game files deleted." : "Could not delete the game files (not in OrigamiRecomp's data folder?).", !ok);
             g_files_deleted = true, gb = -1;
             ImGui::CloseCurrentPopup();
         }
@@ -1364,7 +1375,7 @@ static void prelaunch_tab(float sc) {
         char msg[300];
         int st = update_state(&u, NULL, msg, sizeof msg);
         bool on = g_settings.check_updates;
-        if (ImGui::Checkbox("Check for updates when TTYDRecomp starts", &on)) {
+        if (ImGui::Checkbox("Check for updates when OrigamiRecomp starts", &on)) {
             g_settings.check_updates = on;
             settings_save();
             if (on) update_check_start(false);
@@ -1373,7 +1384,7 @@ static void prelaunch_tab(float sc) {
         ImGui::PushTextWrapPos(0);
         if (st == UPD_CHECKING) ImGui::Text("Checking...");
         else if (st == UPD_AVAILABLE) ImGui::TextColored(theme::accent, "%s is out: %s", tag_label(u.tag).c_str(), u.name);
-        else if (st == UPD_NONE && u.tag[0]) ImGui::Text("TTYDRecomp is up to date (the latest is %s).", tag_label(u.tag).c_str());
+        else if (st == UPD_NONE && u.tag[0]) ImGui::Text("OrigamiRecomp is up to date (the latest is %s).", tag_label(u.tag).c_str());
         else if (st == UPD_FAILED) ImGui::TextColored(theme::warn, "%s", msg);
         ImGui::PopTextWrapPos();
         if (st != UPD_CHECKING && st != UPD_DOWNLOADING && st != UPD_INSTALLING) {
@@ -1391,7 +1402,7 @@ static void prelaunch_tab(float sc) {
     ImGui::Spacing();
     heading("About");
     ImGui::PushTextWrapPos(0);
-    ImGui::Text("TTYDRecomp %s - Paper Mario: The Thousand-Year Door, recompiled to run natively on this computer.",
+    ImGui::Text("OrigamiRecomp %s - Paper Mario: The Origami King, recompiled to run natively on this computer.",
                 tag_label(LARECOMP_VERSION).c_str());
     ImGui::TextDisabled("Built from your own copy of the game (Nintendo Switch, v1.0.1); nothing of the game is included.");
     ImGui::PopTextWrapPos();
@@ -1487,7 +1498,7 @@ extern "C" void launcher_run(const char *root) {
     if (status.empty()) load_background(), art_load(), rt_note_copy();
     Page page = status.empty() ? MAIN : SETUP;
     if (was_package && !status.empty())
-        set_job("Game packages can't be used anymore", true, "TTYDRecomp takes the game's extracted exefs and romfs "
+        set_job("Game packages can't be used anymore", true, "OrigamiRecomp takes the game's extracted exefs and romfs "
                 "folders now: choose the folder that holds them, then Set up. Your saves and settings stay.");
     if (status == FILES_INCOMPLETE) set_failure(FAIL_MISSING, incomplete);  // (not set up by itself: it'd fail the same)
     bool play = false;
@@ -1642,32 +1653,22 @@ extern "C" void launcher_run(const char *root) {
             float s = ds.y / 720.0f;  // layout scale (fonts are built for ~2x)
             ImGui::GetIO().FontGlobalScale = s * 0.5f;
             ImDrawList *bg = ImGui::GetBackgroundDrawList();
-            bg_update();
-            if (g_bg) {  // cover the window, keep the aspect
-                float ia = (float)g_bg_w / g_bg_h, wa = ds.x / ds.y;
-                ImVec2 uv0(0, 0), uv1(1, 1);
-                if (wa > ia) { float v = ia / wa; uv0.y = (1 - v) / 2; uv1.y = 1 - uv0.y; }
-                else { float u = wa / ia; uv0.x = (1 - u) / 2; uv1.x = 1 - uv0.x; }
-                int v = (int)(255 * bg_seam());
-                bg->AddRectFilled(ImVec2(0, 0), ds, IM_COL32(12, 3, 3, 255));
-                bg->AddImage(BG_TEXID, ImVec2(0, 0), ds, uv0, uv1, IM_COL32(255, 255, 255, v));
-            } else {  // (no movie: the curtain's red)
-                bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(70, 10, 14, 255), IM_COL32(120, 18, 22, 255),
-                                            IM_COL32(60, 8, 10, 255), IM_COL32(24, 4, 5, 255));
-            }
+            if (!pics_draw(bg, ds))  // (no game files: a festival sky, blue over a paper-white horizon)
+                bg->AddRectFilledMultiColor(ImVec2(0, 0), ds, IM_COL32(64, 150, 230, 255), IM_COL32(96, 176, 240, 255),
+                                            IM_COL32(236, 244, 250, 255), IM_COL32(200, 226, 248, 255));
             {  // a shadow banner fading in from the left behind the menu, and one from the right behind the version
                 const float stops[][2] = {{0.0f, 200}, {0.3f, 180}, {0.44f, 130}, {0.55f, 70}, {0.64f, 25}, {0.74f, 0}};
                 for (int i = 0; i + 1 < (int)(sizeof stops / sizeof stops[0]); i++) {
-                    ImU32 a = IM_COL32(18, 4, 4, (int)stops[i][1]), b = IM_COL32(18, 4, 4, (int)stops[i + 1][1]);
+                    ImU32 a = IM_COL32(8, 16, 36, (int)stops[i][1]), b = IM_COL32(8, 16, 36, (int)stops[i + 1][1]);
                     bg->AddRectFilledMultiColor(ImVec2(ds.x * stops[i][0], 0), ImVec2(ds.x * stops[i + 1][0], ds.y), a, b, b, a);
                 }
                 float y0 = ds.y - 190 * s, y1 = ds.y - 135 * s, y2 = ds.y - 40 * s, y3 = ds.y, x0r = ds.x * 0.5f;
-                ImU32 c0 = IM_COL32(18, 4, 4, 0), c1 = IM_COL32(18, 4, 4, 235);
+                ImU32 c0 = IM_COL32(8, 16, 36, 0), c1 = IM_COL32(8, 16, 36, 235);
                 bg->AddRectFilledMultiColor(ImVec2(x0r, y0), ImVec2(ds.x, y1), c0, c0, c1, c0);  // (feathered top)
                 bg->AddRectFilledMultiColor(ImVec2(x0r, y1), ImVec2(ds.x, y2), c0, c1, c1, c0);
                 bg->AddRectFilledMultiColor(ImVec2(x0r, y2), ImVec2(ds.x, y3), c0, c1, c0, c0);  // (feathered bottom)
             }
-            // the stage's curtains around it all (in front of everything while they open or close)
+            // the festival's pennants across the top (and the fade from / to white paper in front of everything)
             float open = curtain_open(), side_w, valance_h;
             draw_stage(open < 1 ? ImGui::GetForegroundDrawList() : bg, ds, s, open, &side_w, &valance_h);
             bool closing = g_close_t0 >= 0;
@@ -1679,7 +1680,7 @@ extern "C" void launcher_run(const char *root) {
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
             ImGui::SetScrollX(0);  // (the start screen never scrolls: a stray nav move mustn't shift it)
             ImGui::SetScrollY(0);
-            float x0 = side_w + 70 * s;  // (room for the glove between the curtain and the words)
+            float x0 = side_w + 70 * s;  // (room for the cursor's brackets at the words' left)
             ImGui::SetCursorPos(ImVec2(x0, 120 * s));
             ImGui::PushFont(g_font_title);
             if (page == MAIN && g_art[ART_LOGO].id) {
@@ -1689,7 +1690,7 @@ extern "C" void launcher_run(const char *root) {
                 float lw = 450 * s, lh = lw * g_art[ART_LOGO].h / g_art[ART_LOGO].w;
                 ImVec2 p(o.x + x0 - lw * 0.075f, o.y + valance_h - 4 * s);  // (the logo's own margin at its left)
                 dl->AddImage(ART_TEX(ART_LOGO), ImVec2(p.x + 3 * s, p.y + 5 * s), ImVec2(p.x + lw + 3 * s, p.y + lh + 5 * s),
-                             ImVec2(0, 0), ImVec2(1, 1), IM_COL32(20, 4, 2, 110));  // (its shadow)
+                             ImVec2(0, 0), ImVec2(1, 1), IM_COL32(8, 16, 36, 110));  // (its shadow)
                 dl->AddImage(ART_TEX(ART_LOGO), p, ImVec2(p.x + lw, p.y + lh));
                 ImFont *f = g_font_small;
                 float ts = 19 * s, sp = ts * 0.42f;
@@ -1702,7 +1703,7 @@ extern "C" void launcher_run(const char *root) {
                 float th = ts * 1.05f, pad = ts * 0.75f, cx = p.x + lw * 0.515f, ty = p.y + lh - 2 * s;
                 ImVec2 a(cx - tw * 0.5f - pad, ty), b(cx + tw * 0.5f + pad, ty + th + ts * 0.3f);
                 int v0 = dl->VtxBuffer.Size;
-                dl->AddRectFilled(ImVec2(a.x + 2 * s, a.y + 3 * s), ImVec2(b.x + 2 * s, b.y + 3 * s), IM_COL32(20, 4, 2, 90), 4 * s);
+                dl->AddRectFilled(ImVec2(a.x + 2 * s, a.y + 3 * s), ImVec2(b.x + 2 * s, b.y + 3 * s), IM_COL32(8, 16, 36, 90), 4 * s);
                 dl->AddRectFilled(a, b, IM_COL32(255, 249, 232, 255), 4 * s);
                 dl->AddRect(ImVec2(a.x + 3 * s, a.y + 3 * s), ImVec2(b.x - 3 * s, b.y - 3 * s), IM_COL32(200, 150, 60, 255), 3 * s,
                             0, 1.4f * s);
@@ -1710,7 +1711,7 @@ extern "C" void launcher_run(const char *root) {
                             t, sp, 0);
                 rotate_since(dl, v0, ImVec2(cx, (a.y + b.y) * 0.5f), -0.035f);
             } else if (page == MAIN) {  // (not behind the Settings / Game Files windows; no game files: the title as text)
-                // PAPER MARIO in the logo's yellow to orange, THE THOUSAND-YEAR DOOR under it, a gold rule, RECOMPILED
+                // PAPER MARIO in the logo's yellow to orange, THE ORIGAMI KING under it, a gold rule, RECOMPILED
                 // in the star's yellow
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 ImFont *f = ImGui::GetFont();
@@ -1720,7 +1721,7 @@ extern "C" void launcher_run(const char *root) {
                 text_fx(dl, f, fs, p, IM_COL32(255, 222, 80, 255), IM_COL32(246, 118, 32, 255), t, 3 * s);
                 ImVec2 tsz = f->CalcTextSizeA(fs, FLT_MAX, 0, t);
                 float sub = fs * 0.36f, y = p.y + tsz.y * 0.86f;
-                float wr = text_spaced(dl, f, sub, ImVec2(p.x + 4 * s, y), theme::u32(theme::heading), "THE THOUSAND-YEAR DOOR", sub * 0.16f,
+                float wr = text_spaced(dl, f, sub, ImVec2(p.x + 4 * s, y), theme::u32(theme::heading), "THE ORIGAMI KING", sub * 0.16f,
                                        1.5f * s);
                 float ry = y + sub * 1.25f;
                 dl->AddRectFilledMultiColor(ImVec2(p.x + 4 * s, ry), ImVec2(p.x + 4 * s + fmaxf(wr, tsz.x * 0.62f), ry + 2 * s),
@@ -1872,23 +1873,23 @@ extern "C" void launcher_run(const char *root) {
                     dl->AddLine(ImVec2(x + u * 0.35f, cy + u * 0.35f), ImVec2(x + u, cy - u * 0.4f), g, fs * 0.11f);
                 };
                 bool src_pkg = !src.empty() && !is_dir(src);  // (a package chosen, not a folder)
-                std::string src_d = "The folder with your own game folders (exefs/romfs) of Paper Mario: The Thousand-Year Door for "
-                                    "Nintendo Switch, version 1.0.1. The game isn't included with TTYDRecomp.";
-                std::string pkg_d = "Or your own game package (.nup) of Paper Mario: The Thousand-Year Door for Nintendo Switch, "
+                std::string src_d = "The folder with your own game folders (exefs/romfs) of Paper Mario: The Origami King for "
+                                    "Nintendo Switch, version 1.0.1. The game isn't included with OrigamiRecomp.";
+                std::string pkg_d = "Or your own game package (.nup) of Paper Mario: The Origami King for Nintendo Switch, "
                                     "version 1.0.1: the game files are unpacked from it.";
                 if (!src.empty()) (src_pkg ? pkg_d : src_d) += "\n\nChosen: " + src;
                 // the step that's running / its result, under the rows and in the Set up row's explanation
                 const std::string &job_line = job;
-                std::string ex_d = "Copies the game files TTYDRecomp needs and recompiles the game from them. This only "
+                std::string ex_d = "Copies the game files OrigamiRecomp needs and recompiles the game from them. This only "
                                    "needs to be done once and may take a while. Your own files aren't changed.";
                 if (src.empty() && !g_earlier.empty())
-                    ex_d = "Uses the game files of your earlier copy of TTYDRecomp, in " + g_earlier + " (that copy stays "
+                    ex_d = "Uses the game files of your earlier copy of OrigamiRecomp, in " + g_earlier + " (that copy stays "
                            "as it is), and brings over its saves and settings.";
                 else if (src.empty() && status == FILES_INCOMPLETE)
                     ex_d = "Choose your game files folder above first: some of the game's files are missing from "
-                           "TTYDRecomp's copy.";
+                           "OrigamiRecomp's copy.";
                 else if (src.empty() && check_copied_files(g_root).empty())
-                    ex_d = "Recompiles the game for this version of TTYDRecomp. Your game files and saves stay as they are.";
+                    ex_d = "Recompiles the game for this version of OrigamiRecomp. Your game files and saves stay as they are.";
                 if (!job.empty()) ex_d += "\n\n" + job + (job_hint.empty() ? "" : ".\n" + job_hint);
 
                 // the controller's cursor starts on the first row (not the X), a few frames while the window lays out
@@ -1926,14 +1927,14 @@ extern "C" void launcher_run(const char *root) {
                     }
                     files_gb = -1;  // (re-measured after a setup)
                 } else {
-                    // DELETE: frees TTYDRecomp's copy (runtime/paths.c removes only what the setup made, only inside
+                    // DELETE: frees OrigamiRecomp's copy (runtime/paths.c removes only what the setup made, only inside
                     // the data root). Saves, settings and the user's own files stay.
                     if (files_gb < 0) files_gb = rt_game_files_size(g_root.c_str()) / 1e9;
                     char gb[32];
                     snprintf(gb, sizeof gb, "%.1f GB", files_gb);
                     opt_section("Game files");
                     if (!g_confirm_delete) {
-                        if (opt_action("Delete game files", gb, "Frees the space TTYDRecomp's copy of the game files takes. "
+                        if (opt_action("Delete game files", gb, "Frees the space OrigamiRecomp's copy of the game files takes. "
                                        "Saves and settings are kept, and your own game files aren't touched: you can "
                                        "set the game files up again from them.", true))
                             g_confirm_delete = true;
@@ -1943,7 +1944,7 @@ extern "C" void launcher_run(const char *root) {
                             bool ok = rt_remove_game_files(g_root.c_str());
                             status = check_game_files(g_root);
                             if (ok) set_job("Game files deleted.");
-                            else set_job("Couldn't delete the game files", true, "They aren't in TTYDRecomp's data folder, "
+                            else set_job("Couldn't delete the game files", true, "They aren't in OrigamiRecomp's data folder, "
                                          "so they were left alone.");
                             if (!status.empty()) bg_close(), vk_imgui_texture_free(g_bg), g_bg = 0;
                             g_confirm_delete = false, files_gb = -1;
@@ -1982,7 +1983,7 @@ extern "C" void launcher_run(const char *root) {
                     const char *title = recompiling ? (kind == SETUP_NEW ? "Recompiling the game" : "Updating the game")
                                         : kind == SETUP_EARLIER ? "Bringing over your game files" : "Setting up the game files";
                     const char *notes[] = {
-                        !recompiling ? "From your earlier copy of TTYDRecomp, which stays as it is."
+                        !recompiling ? "From your earlier copy of OrigamiRecomp, which stays as it is."
                         : kind == SETUP_NEW ? "This only needs to be done once and may take a while."
                                             : "Once for this version; it may take a while. Your game files and saves stay."};
                     char line[200];
@@ -1997,13 +1998,11 @@ extern "C" void launcher_run(const char *root) {
             ImGui::PushFont(g_font_small);
             ImGui::SetCursorPos(ImVec2(x0, ds.y - 118 * s));
             if (status.empty()) {
-                {  // the file select's gold Crystal Star (or, without it, a drawn check mark)
+                {  // a check mark
                     ImVec2 p = ImGui::GetCursorScreenPos();
                     float u = ImGui::GetTextLineHeight();
                     ImDrawList *dl = ImGui::GetWindowDrawList();
-                    if (g_art[ART_STAR].id)
-                        dl->AddImage(ART_TEX(ART_STAR), ImVec2(p.x - u * 0.15f, p.y - u * 0.1f), ImVec2(p.x + u * 1.05f, p.y + u * 1.1f));
-                    else {
+                    {
                         ImU32 g = IM_COL32(140, 230, 140, 255);
                         dl->AddLine(ImVec2(p.x + u * 0.1f, p.y + u * 0.55f), ImVec2(p.x + u * 0.35f, p.y + u * 0.8f), g, u * 0.12f);
                         dl->AddLine(ImVec2(p.x + u * 0.35f, p.y + u * 0.8f), ImVec2(p.x + u * 0.85f, p.y + u * 0.2f), g, u * 0.12f);
@@ -2023,7 +2022,7 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::GetWindowDrawList()->AddText(ImVec2(ImGui::GetWindowPos().x + 20 * s, ImGui::GetWindowPos().y + 16 * s),
                                                     IM_COL32(255, 255, 255, 255), b ? b + 1 : f);
             }
-            {  // TTYDRecomp and the build (lower right), on the shadow banner from the right
+            {  // OrigamiRecomp and the build (lower right), on the shadow banner from the right
                 ImDrawList *dl = ImGui::GetWindowDrawList();
                 ImFont *font = ImGui::GetFont();
                 float fs = ImGui::GetFontSize(), right = ImGui::GetWindowPos().x + ds.x - side_w - 50 * s;
@@ -2035,7 +2034,7 @@ extern "C" void launcher_run(const char *root) {
                 float vs = fs * 1.4f, y = ImGui::GetWindowPos().y + ds.y - 134 * s;
                 ImVec2 vsz = font->CalcTextSizeA(vs, FLT_MAX, 0, ver.c_str());
                 text(ImVec2(right - vsz.x, y), vs, IM_COL32(255, 255, 255, 255), ver.c_str());
-                const char *name = "TTYDRecomp";
+                const char *name = "OrigamiRecomp";
                 ImVec2 nsz = font->CalcTextSizeA(fs, FLT_MAX, 0, name);
                 text(ImVec2(right - nsz.x, y + vsz.y + 2 * s), fs, theme::u32(theme::accent), name);
             }

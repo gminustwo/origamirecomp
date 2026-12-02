@@ -9,13 +9,13 @@
 #include "cpu.h"
 
 #if defined(_WIN32)
-#define GAMELIB_NAME "ttydgame.dll"
+#define GAMELIB_NAME "origamigame.dll"
 #define GAMELIB_EXPORT __declspec(dllexport)
 #elif defined(__APPLE__)
-#define GAMELIB_NAME "ttydgame.dylib"
+#define GAMELIB_NAME "origamigame.dylib"
 #define GAMELIB_EXPORT __attribute__((visibility("default")))
 #else
-#define GAMELIB_NAME "ttydgame.so"
+#define GAMELIB_NAME "origamigame.so"
 #define GAMELIB_EXPORT __attribute__((visibility("default")))
 #endif
 

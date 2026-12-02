@@ -7,8 +7,8 @@
 //    user id at 8, type at 0x20 (1 account, 3 device) - in its ExtraData1 / ExtraData0 beside (LibHac's directory
 //    saves), or else in the save index (bis/system/save/8000000000000000/0/imkvdb.arc: "IMKV", count at 8, then
 //    "IMEN" key-size value-size key value: the attribute, then the save id). Names: system/Profiles.json.
-// Paper Mario: The Thousand-Year Door's save: cf.bin (its settings, 250 bytes) and a dataNN_N.bin per file slot used
-// (data00_0.bin: File 1), all scrambled - a folder the player picks is checked by those names. The game reads them
+// Paper Mario: The Origami King's save: cf.bin (its settings, 256 bytes) and a dataNN.bin per save file (data00.bin,
+// about 133 KB: the first) - a folder the player picks is checked by those names (an Eden save, 2026-12-01). The game reads them
 // from the save mount's root, user/save/save_0 (runtime/services/fs.c), as the emulators keep them.
 #include "saveimport.h"
 
@@ -26,8 +26,8 @@
 #include "paths.h"
 #include "platform.h"  // (Windows: a POSIX mkdir)
 
-#define TITLE_ID 0x0100ECD018EBE000ull
-#define TITLE_HEX "0100ECD018EBE000"
+#define TITLE_ID 0x0100A3900C3E2000ull
+#define TITLE_HEX "0100A3900C3E2000"
 #define BACKUP_PREFIX "save_0.before-import-"
 
 static const char *save_root(void) {  // (as services/fs.c: test runs use a scratch folder)
@@ -54,7 +54,7 @@ static bool is_dir(const char *p) {
 static bool skipped(const char *name) {  // (not the game's files)
     size_t l = strlen(name);
     return !strcmp(name, ".") || !strcmp(name, "..") || !strcmp(name, ".yuzu_save_size") ||
-           (l > 8 && !strcmp(name + l - 8, ".pending"));  // (TTYDRecomp's: a save in progress, never committed)
+           (l > 8 && !strcmp(name + l - 8, ".pending"));  // (OrigamiRecomp's: a save in progress, never committed)
 }
 
 typedef struct { int files; unsigned long long bytes; long long mtime; } Stats;
@@ -247,15 +247,15 @@ static void find_ryujinx(const char *root, const char *name, FoundSave *out, int
     closedir(d);
 }
 
-// ---- the game's save files: a file slot's dataNN_N.bin in dir
+// ---- the game's save files: a save file's dataNN.bin in dir
 static bool game_save_in(const char *dir) {
     DIR *d = opendir(dir);
     bool found = false;
     struct dirent *e;
     while (d && !found && (e = readdir(d))) {
         const char *n = e->d_name;
-        found = strlen(n) == 12 && !strncasecmp(n, "data", 4) && isdigit((unsigned char)n[4]) &&
-                isdigit((unsigned char)n[5]) && n[6] == '_' && isdigit((unsigned char)n[7]) && !strcasecmp(n + 8, ".bin");
+        found = strlen(n) == 10 && !strncasecmp(n, "data", 4) && isdigit((unsigned char)n[4]) &&
+                isdigit((unsigned char)n[5]) && !strcasecmp(n + 6, ".bin");
     }
     if (d) closedir(d);
     return found;

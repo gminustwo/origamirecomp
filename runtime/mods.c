@@ -2,14 +2,14 @@
 // mods/ (where texture mods go too - those are image files, not parts: never listed here). A mod's parts are
 // found where such a mod has them, its archive unpacked into its folder as it comes:
 //   <mod>/romfs, <mod>/exefs, <mod>/cheats
-//   <mod>/atmosphere/contents/0100ECD018EBE000/... , <mod>/contents/<that>/... , <mod>/<that>/...
+//   <mod>/atmosphere/contents/0100A3900C3E2000/... , <mod>/contents/<that>/... , <mod>/<that>/...
 //   (and all that one folder further down, when the archive held a folder with the mod in it)
 // romfs/: game files - each served in place of the game's own file of that path, or added to the game's RomFS when
 // it has none (services/fs.c rom_index, as the game opens its RomFS). cheats/: Atmosphere cheat files
 // (runtime/hle/cheatvm.c). exefs/: code patches (.ips / .pchtxt) for v1.0.1: the game's code is compiled ahead of
-// time, so they can't be applied as such - but a mod whose patches are all ones TTYDRecomp has built in (Fl4sh's
+// time, so they can't be applied as such - but a mod whose patches are all ones OrigamiRecomp has built in (Fl4sh's
 // mods: runtime/hle/game.c rt_known_patch) turns those on (rt_mod), so a mod folder brought over from an emulator
-// works as it did there. Other patches are logged and not used (the resolution and aspect ratio ones: TTYDRecomp
+// works as it did there. Other patches are logged and not used (the resolution and aspect ratio ones: OrigamiRecomp
 // renders at any resolution and shape itself).
 // The order decides when two mods have the same file: the higher one's is used. Order and switches are kept by
 // folder name in the settings (mods_order, mods_disabled); a new folder goes on, below the named ones. Changes are
@@ -37,7 +37,7 @@ static int g_n;
 static _Atomic uint32_t g_code_mods;  // rt_mod ids the mods' code patches turn on (code_patches)
 uint32_t mods_code_mask(void) { return g_code_mods; }
 
-#define BUILD_ID "0EFFE4AF1DEC3A79"  // (v1.0.1's main; a patch file names or states the build it's for)
+#define BUILD_ID "E74395F066FD8CCB"  // (v1.0.1's main; a patch file names or states the build it's for)
 
 // One word a patch file writes: a built-in mod's id (rt_known_patch), or 0 - counted in *unknown
 static uint32_t patch_word(uint64_t image_off, uint32_t w, int *unknown) {
@@ -137,7 +137,7 @@ static uint32_t code_patches(const ModInfo *m, bool log) {
     if (d) closedir(d);
     if (log && words)
         LOG("[mods] %s: %d code patch words for v1.0.1, %s\n", m->name, words,
-            unknown ? "some not built into TTYDRecomp - its code changes aren't used" : "all built in - on with it");
+            unknown ? "some not built into OrigamiRecomp - its code changes aren't used" : "all built in - on with it");
     return unknown ? 0 : mask;
 }
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;

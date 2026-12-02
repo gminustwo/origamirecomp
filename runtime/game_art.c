@@ -64,6 +64,28 @@ static const uint8_t *find_texture(const uint8_t *d, size_t n, size_t p, const c
     return NULL;
 }
 
+// The offset of the embedded file `file` of a .bfres (its external files: the array of {offset, size} at the header's
+// +0xB8, their names in the dictionary at +0xC0 - entry k + 1 names element k; Origami King's layouts keep one BNTX
+// per language there, TitleLogo.en-US.bntx and the like). 0: not there.
+static size_t embedded_file(const uint8_t *d, size_t n, const char *file) {
+    if (n < 0xC8 || memcmp(d, "FRES", 4)) return 0;
+    uint64_t arr = rd64(d + 0xB8), dic = rd64(d + 0xC0);
+    if (!arr || !dic || dic + 8 > n) return 0;
+    uint32_t count = rd32(d + dic + 4);
+    size_t len = strlen(file);
+    for (uint32_t k = 1; k <= count && k < 256; k++) {
+        uint64_t e = dic + 8 + 16 * (uint64_t)k;
+        if (e + 16 > n) break;
+        uint64_t no = rd64(d + e + 8);
+        if (no + 2 > n || rd16(d + no) != len || no + 2 + len > n || memcmp(d + no + 2, file, len)) continue;
+        uint64_t el = arr + 16 * (uint64_t)(k - 1);
+        if (el + 16 > n) return 0;
+        uint64_t off = rd64(d + el);
+        return off < n ? (size_t)off : 0;
+    }
+    return 0;
+}
+
 bool game_art_load(const char *path, const char *name, GameArt *out) {
     memset(out, 0, sizeof *out);
     size_t zn = 0, n = 0;
@@ -71,8 +93,16 @@ bool game_art_load(const char *path, const char *name, GameArt *out) {
     free(z);
     if (!d) { LOG("[art] can't read %s\n", path); return false; }
     const uint8_t *ti = NULL;
-    size_t bntx = 0;
-    for (size_t p = 0; !ti && p + 4 <= n; p++) {
+    size_t bntx = 0, from = 0;
+    char file[128];
+    const char *slash = strchr(name, '/');
+    if (slash && (size_t)(slash - name) < sizeof file) {  // "<embedded file>/<texture>": the texture in that file
+        memcpy(file, name, (size_t)(slash - name));
+        file[slash - name] = 0;
+        name = slash + 1;
+        if (!(from = embedded_file(d, n, file))) LOG("[art] no embedded %s in %s: the first %s\n", file, path, name);
+    }
+    for (size_t p = from; !ti && p + 4 <= n; p++) {
         const uint8_t *m = memchr(d + p, 'B', n - p);
         if (!m) break;
         p = (size_t)(m - d);

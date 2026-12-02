@@ -1,4 +1,4 @@
-# Building TTYDRecomp on Windows (x86-64)
+# Building OrigamiRecomp on Windows (x86-64)
 
 Status: part of main. Builds and runs the game on Vulkan (with your own game files); `make dist` packages the
 release zip.
@@ -17,7 +17,7 @@ From an MSYS2 UCRT64 shell, or Git Bash with MSYS2 first on PATH:
 
     export PATH="/c/msys64/ucrt64/bin:/c/msys64/usr/bin:$PATH"
     make gen        # once: recompile the game from extracted/exefs (your own game files; see the start screen)
-    make -j         # -> build/ttydrecomp.exe and the game code library build/ttydgame.dll
+    make -j         # -> build/origamirecomp.exe and the game code library build/origamigame.dll
 
 Without `generated/` only the app is built: the start screen builds the game code itself when you set up the game
 files (as for players), given the generator and the compiler (`make gen-helper`, `tools/fetch_zig.sh`).
@@ -26,12 +26,12 @@ files (as for players), given the generator and the compiler (`make gen-helper`,
 Run from a shell that has `C:\msys64\ucrt64\bin` on PATH (SDL3, FFmpeg, Vulkan, shaderc DLLs).
 
 ## Package
-    make gen-helper     # the game code generator without Python (build/helper/ttydgen)
+    make gen-helper     # the game code generator without Python (build/helper/origamigen)
     tools/fetch_zig.sh  # the compiler the start screen builds the game code with (build/zig)
-    make dist           # -> build/dist/TTYDRecomp-<version>-windows.zip (no game code inside)
+    make dist           # -> build/dist/OrigamiRecomp-<version>-windows.zip (no game code inside)
 
-The zip's `TTYDRecomp/` folder holds `ttydrecomp.exe` (icon from `docs/icon/icon.ico`, via windres),
-`ttydgen/`, `zig/` and the DLLs. No installer: game files, saves and settings are kept next to the exe, so
+The zip's `OrigamiRecomp/` folder holds `origamirecomp.exe` (icon from `docs/icon/icon.ico`, via windres),
+`origamigen/`, `zig/` and the DLLs. No installer: game files, saves and settings are kept next to the exe, so
 the folder must be writable (the app says so and quits if it isn't, e.g. under Program Files). A source checkout
 with `extracted/` in the starting folder keeps using that folder instead.
 
