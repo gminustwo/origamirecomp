@@ -90,6 +90,51 @@ int rt_mod(int id) {
     return on;
 }
 
+// Whole frame steps (tools/patches.py WHOLE_STEP_SITES): the game's clocks (the frame-step object [main + 0x184a020]:
+// four at +0x20, +0x58, +0x90, +0xc8, each with the frame number at +8, a speed at +0xc and the frame's step at +0x10,
+// in 60 Hz vsyncs) give a step of 2 at 30 FPS and 1 at 60, and some countdowns take it as a whole number (`fcvtzs`):
+// the battle's ring timer (0x70008da720 / 0x70008da79c, in 1/60 s), the HUD's (0x70008d5660, 0x70008d70f0,
+// 0x7000444e88, 0x7000444f80) and two counters (0x7000340844, 0x700056c4d8). Above 60 FPS the step is a fraction (0.5
+// at 120) and that whole number 0 - they stood still. There, each clock's steps add up from frame to frame and each
+// frame's whole ones are given (at 120: 0, 1, 0, 1, ...; one sum per clock and frame, the same to every reader of it
+// that frame). At 30 and 60 FPS the game's own number, as it was.
+int32_t rt_whole_steps(uint64_t key, float step) {
+    int32_t own = step != step ? 0 : step >= 2147483647.0f ? INT32_MAX : step <= -2147483648.0f ? INT32_MIN
+                : (int32_t)step;
+    static int off = -1;  // (test) LARECOMP_NO_WHOLE_STEPS=1: the game's own number, to compare
+    if (off < 0) off = getenv("LARECOMP_NO_WHOLE_STEPS") != NULL;
+    if (off || !(step >= 0 && step < 1000) || !rt_mod(MOD_FPS_FREE)) return own;
+    static struct { uint64_t key; uint32_t frame; float acc; int32_t whole; } slot[32];
+    uint32_t frame = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a000);  // (the game's frame number)
+    unsigned i = 0;
+    while (i < 32 && slot[i].key && slot[i].key != key) i++;
+    if (i == 32) return own;
+    if (!slot[i].key) slot[i].key = key, slot[i].frame = frame - 1;
+    if (slot[i].frame != frame) {
+        slot[i].frame = frame;
+        slot[i].acc += step;
+        slot[i].whole = (int32_t)slot[i].acc;
+        slot[i].acc -= (float)slot[i].whole;
+        static int log = -1;  // (test) LARECOMP_LOG_STEPS=1: each clock's sums, every 1000 of its frames
+        if (log < 0) log = getenv("LARECOMP_LOG_STEPS") != NULL;
+        if (log) {
+            static struct { uint32_t frames; double steps; uint64_t whole, ns0; float lo, hi; } sum[32];
+            if (!sum[i].frames) sum[i].ns0 = plat_now_ns(), sum[i].lo = 1e9f, sum[i].hi = 0;
+            sum[i].frames++, sum[i].steps += step, sum[i].whole += (uint64_t)slot[i].whole;
+            if (step < sum[i].lo) sum[i].lo = step;
+            if (step > sum[i].hi) sum[i].hi = step;
+            if (sum[i].frames == 1000) {
+                double s = (plat_now_ns() - sum[i].ns0) / 1e9;
+                LOG("[steps] clock %llx: %u frames in %.2f s, steps %.1f (each %.3f to %.3f), whole %llu (%.1f a "
+                    "second)\n", (unsigned long long)key, sum[i].frames, s, sum[i].steps, (double)sum[i].lo,
+                    (double)sum[i].hi, (unsigned long long)sum[i].whole, sum[i].whole / s);
+                sum[i].frames = 0, sum[i].steps = 0, sum[i].whole = 0;
+            }
+        }
+    }
+    return slot[i].whole;
+}
+
 // Changes to the game's own files as it opens them (services/fs.c builtin_file_changes): none
 int rt_file_changes(const char *path, const RtWordChange **out) { (void)path, (void)out; return 0; }
 
@@ -144,6 +189,27 @@ void game_pace_present(int interval) {
     // FPS. Above 60 the game steps its world by the time each frame took, so the frames are paced at that rate.)
     static uint64_t next;
     int fps = game_frame_rate();
+    static int log_steps = -1;  // (test) LARECOMP_LOG_STEPS=1: the game's frame steps (clock 0's, in vsyncs), how even
+    if (log_steps < 0) log_steps = getenv("LARECOMP_LOG_STEPS") != NULL;
+    if (log_steps) {
+        uint64_t o = *(volatile uint64_t *)(uintptr_t)(MAIN_BASE + 0x184a020);
+        if (o >= HEAP_BASE && o < HEAP_BASE + HEAP_MAX) {
+            static uint32_t n, off25, off50;
+            static double sum;
+            static float lo = 1e9f, hi;
+            float s = *(volatile float *)(uintptr_t)(o + 0x30), want = 60.0f / (fps > 60 ? fps : 60 / (interval > 0 ? interval : 1));
+            n++, sum += s;
+            if (s < lo) lo = s;
+            if (s > hi) hi = s;
+            if (s < want * 0.75f || s > want * 1.25f) off25++;
+            if (s < want * 0.5f || s > want * 1.5f) off50++;
+            if (n == 1200) {
+                LOG("[steps] frame steps: %u, mean %.3f (want %.3f), %.3f to %.3f, %u off by over 25%%, %u by over 50%%\n",
+                    n, sum / n, (double)want, (double)lo, (double)hi, off25, off50);
+                n = off25 = off50 = 0, sum = 0, lo = 1e9f, hi = 0;
+            }
+        }
+    }
     uint64_t period = fps > 60 ? (uint64_t)(1e9 / fps) : (uint64_t)(1e9 * (interval > 0 ? interval : 1) / 60);
     uint64_t now = plat_now_ns();
     if (!next || now > next + 4 * period) next = now;

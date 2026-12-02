@@ -37,6 +37,40 @@ PATCHES[0x700026a44c] = lambda gen, a: (gen.lift(a).code + ' { extern void rt_pr
 PATCHES[0x700026a460] = PATCHES[0x700026a320]
 PATCHES[0x700026a58c] = PATCHES[0x700026a44c]
 
+# Whole frame steps above 60 FPS: countdowns that take their clock's frame step (a float, in 60 Hz vsyncs: 2 at 30
+# FPS) as a whole number - `ldr sN, [xB, #off]` from the frame-step object ([main + 0x184a020]; +0x68 the step of its
+# clock at +0x58, +0xa0 of the one at +0x90) and `fcvtzs wD, sN` right after - get it from runtime/hle/game.c
+# rt_whole_steps, which adds a fractional step up from frame to frame (the step's address names the clock). The
+# battle's ring timer (0x70008da720 counting up, 0x70008da79c down: the timer object's +0x220), the HUD's countdowns
+# (0x70008d5660 / 0x70008d70f0: +0xb1c; 0x7000444e88: +0x198, from 120; 0x7000444f80: +0x194, from 180) and two
+# counters (0x7000340844, 0x700056c4d8). Each entry: (destination w, float s, base x, offset).
+WHOLE_STEP_SITES = {
+    0x7000340844: (8, 0, 8, 0x68),
+    0x7000444e88: (13, 0, 13, 0x68),
+    0x7000444f80: (9, 0, 9, 0x68),
+    0x700056c4d8: (8, 0, 8, 0xa0),
+    0x70008d5660: (9, 0, 9, 0x68),
+    0x70008d70f0: (9, 0, 9, 0x68),
+    0x70008da720: (8, 2, 8, 0x68),
+    0x70008da79c: (8, 2, 8, 0x68),
+}
+
+
+
+
+def _whole_step(gen, a):
+    d, s, b, off = WHOLE_STEP_SITES[a]
+    # (the instructions must be the ones described: `fcvtzs wD, sS` here, `ldr sS, [xB, #off]` before it)
+    assert gen.word(a) == 0x1e380000 | s << 5 | d, f'{a:#x}: not fcvtzs w{d}, s{s}'
+    assert gen.word(a - 4) == 0xbd400000 | (off // 4) << 10 | b << 5 | s, f'{a - 4:#x}: not ldr s{s}, [x{b}, #{off:#x}]'
+    fn = 'rt_whole_steps'
+    return (f'{{ extern int32_t {fn}(uint64_t, float); '
+            f'c->x[{d}] = (uint32_t){fn}(c->x[{b}] + {off:#x}ull, VSF32({s})); }}')
+
+
+for _a in WHOLE_STEP_SITES:
+    PATCHES[_a] = _whole_step
+
 # ------------------------------------------------------------ built-in mods (the Video and Gameplay tabs)
 # A built-in mod is a switch: each entry is the instruction a mod puts at that address, and the game runs it while the
 # mod's setting is on (runtime/hle/game.c rt_mod), its own instruction otherwise - no rebuild to turn one on or off.
