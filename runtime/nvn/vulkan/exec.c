@@ -1220,6 +1220,7 @@ static void renderer_save_texture_alpha(TexBackend *b, const char *path);
 static float pass_sx = 1, pass_sy = 1;
 static float vp_sx = 1, vp_sy = 1, vp_ox = 0, vp_oy = 0;
 static bool vp_edge;  // this draw is boxed with the ultrawide edge stretch (draw_): its scissor reaches the window's edges
+static bool vp_menu_clip;  // this draw is a menu's, kept to the 16:9 middle (draw_ menu_clip)
 static bool vp_boxed;  // this draw is boxed (ui_boxed): a scissor over the game's whole screen reaches the window's
                        // edges - TTYD's prompts and speech bubbles over characters out at the sides of a
                        // wider picture are drawn past the 16:9 box (runtime/hle/game.c rt_proj_out)
@@ -1442,6 +1443,12 @@ static VkRect2D scissor_rect(void) {
         if (x1 > 1e9) x1 = 1e9;
         if (y1 > 1e9) y1 = 1e9;
         x = (int)x0; y = (int)y0; sw = (int)(x1 - x0); sh = (int)(y1 - y0);
+    }
+    if (vp_menu_clip && st.rt.ncolor && st.rt.color[0]) {  // (the 16:9 middle of the window)
+        int bw = (int)lroundf(st.rt.color[0]->width * fminf(pass_sx, pass_sy)), bx0 = (w - bw) / 2;
+        int x1 = x + sw < bx0 + bw ? x + sw : bx0 + bw;
+        if (x < bx0) x = bx0;
+        sw = x1 - x;
     }
     if (x < 0) { sw += x; x = 0; }
     if (y < 0) { sh += y; y = 0; }
@@ -5076,7 +5083,8 @@ static bool cpu_attr(int i, uint32_t v, uint32_t base_inst, uint32_t n_inst, flo
 // the matrix in its vertex constant buffer 10 (rows 0 and 1: x and y), in the game's screen units - the middle at 0,
 // the 16:9 screen +-960 by +-540 - that covers the whole screen. Its full-screen dimming and black backdrops are
 // +-970 by +-550; the pause menu's panel, the largest of the rest, +-890 by +-465.
-static bool ui_quad_covers_screen(Prog *pr, CmdRec *r, bool indexed) {
+// The 2D draw's extent in those units (false: not worked out)
+static bool ui_extent(Prog *pr, CmdRec *r, bool indexed, float *ox0, float *ox1, float *oy0, float *oy1) {
     if (!((pr->vi->cbuf_mask >> 10) & 1) || !st.ubuf[0][7].addr || st.ubuf[0][7].size < 32) return false;
     const float *m = (const float *)(uintptr_t)st.ubuf[0][7].addr;
     float x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
@@ -5094,15 +5102,31 @@ static bool ui_quad_covers_screen(Prog *pr, CmdRec *r, bool indexed) {
         float y = m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7] * p[3];
         x0 = fminf(x0, x), x1 = fmaxf(x1, x), y0 = fminf(y0, y), y1 = fmaxf(y1, y);
     }
+    if (!(x0 <= x1)) return false;
+    *ox0 = x0, *ox1 = x1, *oy0 = y0, *oy1 = y1;
+    return true;
+}
+static bool ui_quad_covers_screen(Prog *pr, CmdRec *r, bool indexed) {
+    float x0, x1, y0, y1;
+    if (!ui_extent(pr, r, indexed, &x0, &x1, &y0, &y1)) return false;
     bool covers = x0 <= -955 && x1 >= 955 && y0 <= -535 && y1 >= 535;
     if (g_debug_frame) LOG("[draw]   2D quad: x %.0f .. %.0f, y %.0f .. %.0f%s\n", x0, x1, y0, y1, covers ? ": the whole screen" : "");
     return covers;
 }
 static bool shows_movie(Prog *pr);
+// What ui_boxed last made of a draw: 0 not the game's 2D (the scene, a composite), 1 its 2D over the whole 16:9
+// screen (a backdrop, a fade), 2 other 2D
+static int g_ui_kind;
 static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
+    g_ui_kind = 0;
     if (!(fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && st.rt.color[0] &&
           renderer_texture_presented(st.rt.color[0])))
         return false;
+    // The game draws its 2D in the window's shape itself (Origami King: runtime/hle/game.c rt_ortho_x widens its 2D
+    // cameras' projections to the window's): nothing to box - it fills the window in the right proportions. (What
+    // the draw is, g_ui_kind, still counts: a menu's - draw_ menu_clip.)
+    extern double game_ui_widened(void);
+    bool wide_ui = game_ui_widened() > 1.0 && pass_sx > pass_sy;
     if (pause_fill()) return false;
     {   // (test) LARECOMP_FILL_FSHASH=<hash>,...: these draws fill the window, as the scene does
         static uint64_t fill[16];
@@ -5227,9 +5251,11 @@ static bool ui_boxed(Prog *pr, CmdRec *r, bool indexed) {
     // text - stay in the box, and so do movies (shows_movie: the opening's storybook came out stretched).
     if (!composite && r->x[2] <= 6 && !shows_movie(pr) && (spans_screen(pr, r, indexed) || ui_quad_covers_screen(pr, r, indexed))) {
         if (g_debug_frame) LOG("[draw]   wide: a quad across the 16:9 screen\n");
+        g_ui_kind = 1;
         return false;
     }
-    return !composite;
+    g_ui_kind = composite ? 0 : 2;
+    return !composite && !wide_ui;
 }
 
 // Overlays that frame the whole 16:9 screen, by fragment shader hash (the draw path's): their outer edge goes to a
@@ -5835,6 +5861,20 @@ static void draw_(CmdRec *r, bool indexed) {
     // with its lens still round. Not for everything boxed: the visor's corner brackets touch the box's edge too, and
     // smeared out to the window's (badly at 32:9). (Variant still compiling: plain boxing.)
     bool boxed = ui_boxed(pr, r, indexed), edge = false;
+    // A menu over the game's UI drawn wide (Origami King: runtime/hle/game.c game_ui_menu - the pause menu): laid
+    // out for the 16:9 screen, with pieces waiting just past its sides and backdrops only as wide as it. Its
+    // backdrops (quads over the whole 16:9 screen) stretch to the window's sides (menu_k), the rest stays in the
+    // 16:9 middle (menu_clip) - as the menu looks on a 16:9 screen, backdrop and all.
+    float menu_k = 1;
+    bool menu_clip = false;
+    if (!boxed && g_ui_kind) {
+        extern bool game_ui_menu(void);
+        extern double game_ui_widened(void);
+        if (game_ui_widened() > 1.0 && game_ui_menu()) {
+            if (g_ui_kind == 1) menu_k = (float)game_ui_widened();
+            else menu_clip = true;
+        }
+    }
     // A movie's frame made into a picture (shows_movie) in a widened target: in its 16:9 middle, not stretched across
     // it. TTYD turns its movies' planes into a 1600x900 target of its 3D scene, which then fills the window - the
     // opening's storybook came out stretched.
@@ -5893,6 +5933,21 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     vp_edge = edge;
     vp_boxed = boxed && !edge;
+    vp_menu_clip = menu_clip;
+    // In the field with the game's UI drawn wide: 2D it keeps just past the 16:9 screen's sides (pieces waiting to
+    // slide in, the battery gauge it parks there when docked - out of view on a 16:9 screen) stays out of view in the
+    // wider window. Not the HUD pieces runtime/hle/game.c moved out to the window's sides itself (game_hud_near).
+    if (!boxed && g_ui_kind == 2 && !menu_clip) {
+        extern double game_ui_widened(void);
+        extern bool game_hud_near(float x0, float x1, float y0, float y1);
+        extern bool game_ui_hide_parked(void);
+        float ux0, ux1, uy0, uy1;
+        if (game_ui_widened() > 1.0 && game_ui_hide_parked() && ui_extent(pr, r, indexed, &ux0, &ux1, &uy0, &uy1) &&
+            (ux0 >= 962 || ux1 <= -962) && !game_hud_near(ux0, ux1, uy0, uy1)) {
+            if (g_debug_frame) LOG("[draw]   wide: past the 16:9 screen's side (x %.0f .. %.0f): not drawn\n", ux0, ux1);
+            return;
+        }
+    }
 
     uint32_t mode = (uint32_t)r->x[0];
     VkPrimitiveTopology topo;
@@ -6109,6 +6164,12 @@ static void draw_(CmdRec *r, bool indexed) {
         tex_sc[1][i][0] = sc[0]; tex_sc[1][i][1] = sc[1]; tex_wh[1][i][0] = wh[0]; tex_wh[1][i][1] = wh[1];
     }
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
+    if (menu_k != 1) {  // (a menu's backdrop: the 16:9 screen's width stretched to the window's)
+        int pw, ph;
+        pass_size(&pw, &ph);
+        vp_sx = pass_sx * menu_k;
+        vp_ox = (pw - st.rt.color[0]->width * vp_sx) * 0.5f;
+    }
     if (boxed) {  // (ui_boxed, after begin_pass)
         int pw, ph;
         pass_size(&pw, &ph);
