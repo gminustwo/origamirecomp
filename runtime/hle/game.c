@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include "../hle.h"
 #include "../kernel.h"
@@ -16,22 +17,21 @@
 
 int g_start_screen;  // runtime/ui/launcher.mm: the start screen is up - before the first boot nothing is loaded
 
-// Current area, for the logs ("-": not known yet): the map the game last read from its RomFS (services/fs.c calls
-// game_romfs_read with each file it reads from): a field map's files - data/map/<area>/dispos_*.elf.zst, map/field/
-// <area>.bfres.zst and its .cam / .light / ... beside. (Not battle stages, map/battle/Btl_*: a field map's are read
-// as it loads, before any battle.) Each change is a [state] line in the log.
+// Current area, for the logs ("-": not known yet): the field map whose collision the game last read from its RomFS
+// (services/fs.c calls game_romfs_read with each file it reads): map/field/<area>.csb.zst, read once by the map being
+// entered. (Not any of a map's files: entering Overlook Mountain's top, W1G3_Observatory, also reads its neighbours'
+// - W1G2_Hill's items, W1G3_GondolaLift's camera -, and the tower's lobby reads its elevator's model. Not battle
+// stages, map/battle/Btl_*: a field map's are read as it loads, before any battle.) Each change is a [state] line.
 static char g_area[2][96] = {"-", "-"};
 static _Atomic int g_area_cur;
 const char *game_level_name(void) { return g_area[g_area_cur]; }
 
 void game_romfs_read(const char *path) {
     char name[64] = "";
-    const char *p = NULL;
-    if (!strncmp(path, "data/map/", 9)) p = path + 9;
-    else if (!strncmp(path, "map/field/", 10)) p = path + 10;
-    if (!p) return;
+    if (strncmp(path, "map/field/", 10)) return;
+    const char *p = path + 10;
     size_t n = strcspn(p, "/.");
-    if (!n || n >= sizeof name) return;
+    if (!n || n >= sizeof name || strcmp(p + n, ".csb.zst")) return;
     memcpy(name, p, n);
     name[n] = 0;
     char now[96];
@@ -90,6 +90,59 @@ int rt_mod(int id) {
     return on;
 }
 
+// Whole frame steps (tools/patches.py WHOLE_STEP_SITES): the game's clocks (the frame-step object [main + 0x184a020]:
+// four at +0x20, +0x58, +0x90, +0xc8, each with the frame number at +8, a speed at +0xc and the frame's step at +0x10,
+// in 60 Hz vsyncs) give a step of 2 at 30 FPS and 1 at 60, and some countdowns take it as a whole number (`fcvtzs`):
+// the battle's ring timer (0x70008da720 / 0x70008da79c, in 1/60 s), the HUD's (0x70008d5660, 0x70008d70f0,
+// 0x7000444e88, 0x7000444f80) and two counters (0x7000340844, 0x700056c4d8). Above 60 FPS the step is a fraction (0.5
+// at 120) and that whole number 0 - they stood still. There, each clock's steps add up from frame to frame and each
+// frame's whole ones are given (at 120: 0, 1, 0, 1, ...; one sum per clock and frame, the same to every reader of it
+// that frame). At 30 and 60 FPS the game's own number, as it was.
+int32_t rt_whole_steps(uint64_t key, float step) {
+    int32_t own = step != step ? 0 : step >= 2147483647.0f ? INT32_MAX : step <= -2147483648.0f ? INT32_MIN
+                : (int32_t)step;
+    static int off = -1;  // (test) LARECOMP_NO_WHOLE_STEPS=1: the game's own number, to compare
+    if (off < 0) off = getenv("LARECOMP_NO_WHOLE_STEPS") != NULL;
+    if (off || !(step >= 0 && step < 1000) || !rt_mod(MOD_FPS_FREE)) return own;
+    static struct { uint64_t key; uint32_t frame; float acc; int32_t whole; } slot[32];
+    uint32_t frame = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a000);  // (the game's frame number)
+    unsigned i = 0;
+    while (i < 32 && slot[i].key && slot[i].key != key) i++;
+    if (i == 32) return own;
+    if (!slot[i].key) slot[i].key = key, slot[i].frame = frame - 1;
+    if (slot[i].frame != frame) {
+        slot[i].frame = frame;
+        slot[i].acc += step;
+        slot[i].whole = (int32_t)slot[i].acc;
+        slot[i].acc -= (float)slot[i].whole;
+        static int log = -1;  // (test) LARECOMP_LOG_STEPS=1: each clock's sums, every 1000 of its frames
+        if (log < 0) log = getenv("LARECOMP_LOG_STEPS") != NULL;
+        if (log) {
+            static struct { uint32_t frames; double steps; uint64_t whole, ns0; float lo, hi; } sum[32];
+            if (!sum[i].frames) sum[i].ns0 = plat_now_ns(), sum[i].lo = 1e9f, sum[i].hi = 0;
+            sum[i].frames++, sum[i].steps += step, sum[i].whole += (uint64_t)slot[i].whole;
+            if (step < sum[i].lo) sum[i].lo = step;
+            if (step > sum[i].hi) sum[i].hi = step;
+            if (sum[i].frames == 1000) {
+                double s = (plat_now_ns() - sum[i].ns0) / 1e9;
+                LOG("[steps] clock %llx: %u frames in %.2f s, steps %.1f (each %.3f to %.3f), whole %llu (%.1f a "
+                    "second)\n", (unsigned long long)key, sum[i].frames, s, sum[i].steps, (double)sum[i].lo,
+                    (double)sum[i].hi, (unsigned long long)sum[i].whole, sum[i].whole / s);
+                sum[i].frames = 0, sum[i].steps = 0, sum[i].whole = 0;
+            }
+        }
+    }
+    return slot[i].whole;
+}
+
+// The battle ring's timer counting down (tools/patches.py RING_COUNTDOWN: 0x70008da79c, the timer object's +0x220,
+// in 1/60 s): its whole steps, or none while the Cheats tab's Infinite ring time is on - the timer stands still where
+// the battle set it (and the steps still add up, so it goes on evenly when the cheat is turned off).
+int32_t rt_ring_countdown(uint64_t key, float step) {
+    int32_t n = rt_whole_steps(key, step);
+    return g_settings.cheat_inf_ring_time ? 0 : n;
+}
+
 // Changes to the game's own files as it opens them (services/fs.c builtin_file_changes): none
 int rt_file_changes(const char *path, const RtWordChange **out) { (void)path, (void)out; return 0; }
 
@@ -104,21 +157,29 @@ uint64_t game_update_busy_ns(void) { return 0; }
 // The Cheats tab (runtime/ui/menu.mm tab_cheats_origami), each frame: through the game's pointer to Mario's own
 // record (main + 0x184a078; found 2026-12-01 with LARECOMP_MEMSCAN on a save at 50/70 HP and 9921 coins, and checked
 // by writing them: the HUD showed what was written), HP (+0x140) kept at its most (+0x144) and coins (+0x148) at
-// 999,999. Nothing written while the record isn't there or isn't one (the title screen; a most HP that can't be).
+// 999,999; the confetti in the bag (+0x150, a double) at what the bag holds (+0x158, a double: 500 on that save;
+// 100 written there showed the HUD's bag deflated and red, the game's own look for a bag running low - 2026-12-02).
+// Nothing written while the record isn't there or isn't one (the title screen; a most HP or bag that can't be).
 static void cheats_frame(void) {
-    if (!g_settings.cheat_inf_hp && !g_settings.cheat_max_coins) return;
+    if (!g_settings.cheat_inf_hp && !g_settings.cheat_max_coins && !g_settings.cheat_inf_confetti) return;
     uint64_t p = *(volatile uint64_t *)(uintptr_t)(MAIN_BASE + 0x184a078);
     if (p < HEAP_BASE || p >= HEAP_BASE + HEAP_MAX - 0x200) return;
     volatile int32_t *hp = (volatile int32_t *)(uintptr_t)(p + 0x140), *max_hp = hp + 1, *coins = hp + 2;
     if (*max_hp <= 0 || *max_hp > 9999 || *hp < 0 || *coins < 0) return;
     if (g_settings.cheat_inf_hp && *hp != *max_hp) *hp = *max_hp;
     if (g_settings.cheat_max_coins && *coins != 999999) *coins = 999999;
+    if (g_settings.cheat_inf_confetti) {
+        volatile double *confetti = (volatile double *)(uintptr_t)(p + 0x150), *bag = confetti + 1;
+        double most = *bag;
+        if (most > 0 && most <= 1e6 && *confetti != most) *confetti = most;
+    }
 }
 
 // The Switch presents at the display's vsync times the window's present interval and blocks until then; the host
 // waits for the frame's deadline the same way (runtime/nvn/objects.c nvnQueuePresentTexture). A frame later than a
 // few periods starts the schedule over instead of rushing to catch up. The present is also the game's one known
 // per-frame point on its own thread: the mods' Atmosphere cheats run there (runtime/hle/atmocheats.c).
+static void ui_side_pieces_frame(void);  // (the 2D pieces moved to the window's right side: below)
 void game_pace_present(int interval) {
     static int once;
     if (!once++) {
@@ -128,6 +189,7 @@ void game_pace_present(int interval) {
     }
     atmo_cheats_frame();
     cheats_frame();
+    ui_side_pieces_frame();
     {   // (test) LARECOMP_MEMSCAN: runtime/hle/memscan.c
         extern void memscan_frame(uint64_t);
         extern uint64_t renderer_present_count(void);
@@ -137,6 +199,27 @@ void game_pace_present(int interval) {
     // FPS. Above 60 the game steps its world by the time each frame took, so the frames are paced at that rate.)
     static uint64_t next;
     int fps = game_frame_rate();
+    static int log_steps = -1;  // (test) LARECOMP_LOG_STEPS=1: the game's frame steps (clock 0's, in vsyncs), how even
+    if (log_steps < 0) log_steps = getenv("LARECOMP_LOG_STEPS") != NULL;
+    if (log_steps) {
+        uint64_t o = *(volatile uint64_t *)(uintptr_t)(MAIN_BASE + 0x184a020);
+        if (o >= HEAP_BASE && o < HEAP_BASE + HEAP_MAX) {
+            static uint32_t n, off25, off50;
+            static double sum;
+            static float lo = 1e9f, hi;
+            float s = *(volatile float *)(uintptr_t)(o + 0x30), want = 60.0f / (fps > 60 ? fps : 60 / (interval > 0 ? interval : 1));
+            n++, sum += s;
+            if (s < lo) lo = s;
+            if (s > hi) hi = s;
+            if (s < want * 0.75f || s > want * 1.25f) off25++;
+            if (s < want * 0.5f || s > want * 1.5f) off50++;
+            if (n == 1200) {
+                LOG("[steps] frame steps: %u, mean %.3f (want %.3f), %.3f to %.3f, %u off by over 25%%, %u by over 50%%\n",
+                    n, sum / n, (double)want, (double)lo, (double)hi, off25, off50);
+                n = off25 = off50 = 0, sum = 0, lo = 1e9f, hi = 0;
+            }
+        }
+    }
     uint64_t period = fps > 60 ? (uint64_t)(1e9 / fps) : (uint64_t)(1e9 * (interval > 0 ? interval : 1) / 60);
     uint64_t now = plat_now_ns();
     if (!next || now > next + 4 * period) next = now;
@@ -252,6 +335,207 @@ uint32_t rt_cam_aspect(uint64_t cam, uint32_t aspect) {
     return bits;
 }
 
+// The game's 2D projections as their matrices are made (tools/patches.py ORTHO_X_LOADS: each load of an orthographic
+// camera's left or right bound): the UI's - "camera2d" (the field) and "btlCamera2d" (battles), -960..960 by
+// -540..540, the 1920x1080 screen - are as wide as the window when the picture is wider (Video tab "Aspect ratio":
+// Unlocked), their bounds times the window's widening (1.33 at 21:9). The UI is then drawn in the window's shape, its
+// middle where it was: not stretched, and with what the game places past the 16:9 screen's sides (bars that run off
+// its edge) in view. runtime/nvn/vulkan/exec.c ui_boxed stops boxing the 2D into the 16:9 middle once they are
+// (game_ui_widened); the 2D the game draws through its other 16:9 projection, "fade_camera" - fades, and the battle's
+// paper-folding transition made of a picture of the screen - is then stretched across the window, as it should be.
+// Which projections are the UI's: the ones made while those cameras are (rt_camera_making, from their creation:
+// tools/patches.py). (test) LARECOMP_NO_UI_WIDEN=1: the 2D as the game has it (boxed).
+static _Atomic uint32_t g_ui_k_bits;  // (the widening last given to a 2D projection, as float bits: 0 none)
+static _Atomic int g_making_ui_camera;  // (0 no camera being made, 1 a UI one, 2 another)
+static uint64_t g_ui_projections[8];  // (the UI cameras' projection parameters; areas make theirs anew: the last 8)
+static _Atomic int g_n_ui_projections;
+
+void rt_camera_making(uint64_t settings) {
+    if (!settings) { g_making_ui_camera = 0; return; }
+    uint64_t name = *(volatile uint64_t *)(uintptr_t)settings;
+    char n[24] = "";
+    if (name >= MAIN_BASE && name < HEAP_BASE + HEAP_MAX) snprintf(n, sizeof n, "%s", (const char *)(uintptr_t)name);
+    g_making_ui_camera = !strcmp(n, "camera2d") || !strcmp(n, "btlCamera2d") ? 1 : 2;
+    static int log_cam = -1;  // (test) LARECOMP_LOG_CAM=1: each camera made
+    if (log_cam < 0) log_cam = getenv("LARECOMP_LOG_CAM") != NULL;
+    if (log_cam) LOG("[camera] making \"%s\"%s\n", n, g_making_ui_camera == 1 ? " (UI)" : "");
+}
+
+uint32_t rt_ortho_x(uint64_t params, uint32_t bits) {
+    static int off = -1;
+    if (off < 0) off = getenv("LARECOMP_NO_UI_WIDEN") != NULL;
+    if (off) return bits;
+    int making = g_making_ui_camera, n = g_n_ui_projections, i = 0;
+    while (i < n && i < 8 && g_ui_projections[i] != params) i++;
+    bool known = i < n && i < 8;
+    if (known && making == 2) g_ui_projections[i] = 0, known = false;  // (its memory is another camera's now)
+    if (!known) {
+        if (making != 1) return bits;
+        g_ui_projections[n % 8] = params;
+        g_n_ui_projections = n + 1;
+        static int said;
+        if (said++ < 8) LOG("[camera] UI camera %d's 2D projection: %llx\n", n + 1, (unsigned long long)params);
+    }
+    float l, r, b, t;
+    memcpy(&l, (void *)(uintptr_t)(params + 8), 4), memcpy(&r, (void *)(uintptr_t)(params + 0xc), 4);
+    memcpy(&b, (void *)(uintptr_t)(params + 0x10), 4), memcpy(&t, (void *)(uintptr_t)(params + 0x14), 4);
+    if (!(r > 0 && t > 0 && l == -r && b == -t && fabsf(r / t - 16.0f / 9.0f) < 1e-3f)) return bits;
+    extern double output_scale_shape(void);
+    double k = widescreen_allowed() ? output_scale_shape() : 1.0;
+    if (!(k > 1.005)) k = 1.0;
+    float kf = (float)k;
+    uint32_t kb;
+    memcpy(&kb, &kf, 4);
+    if (atomic_exchange(&g_ui_k_bits, kb) != kb) {
+        if (k > 1.0) LOG("[camera] 2D projections widened by %.3f (%.0f by %.0f)\n", k, 2 * r * k, 2 * t);
+        else LOG("[camera] 2D projections as the game has them\n");
+    }
+    if (k == 1.0) return bits;
+    float v;
+    memcpy(&v, &bits, 4);
+    v *= kf;
+    memcpy(&bits, &v, 4);
+    return bits;
+}
+// A HUD piece's x as the game places it (tools/patches.py HUD_POS_STORES: the field HUD's HP, coins, confetti bag,
+// timer; UI units, the 16:9 screen's middle at 0, its sides at +-960): with the UI widened (rt_ortho_x), out toward the
+// side it's on by the room the widening made (Video tab "HUD": at the window's edges, the default; within 21:9; or
+// left in the middle) - 320 units at 21:9 with the edges, 960 at 32:9.
+double game_ui_widened(void);
+static struct { float x, y; } g_hud_put[16];  // (the last places rt_hud_pos put HUD pieces; y NAN: any)
+static float g_hud_y = NAN;  // (the y of the piece rt_hud_pos is placing)
+float rt_hud_x(float x) {
+    double k = game_ui_widened();
+    static int env = -2;  // (test) LARECOMP_HUD=edges|21:9|middle: instead of the setting
+    if (env == -2) {
+        const char *e = getenv("LARECOMP_HUD");
+        env = !e ? -1 : !strcmp(e, "middle") ? HUD_MIDDLE : !strcmp(e, "21:9") ? HUD_21_9 : HUD_EDGES;
+    }
+    int place = env >= 0 ? env : g_settings.hud;
+    bool game_ui_menu(void);
+    if (place == HUD_MIDDLE || !(k > 1.0) || game_ui_menu()) return x;
+    if (place == HUD_21_9 && k > (21.0 / 9.0) / (16.0 / 9.0)) k = (21.0 / 9.0) / (16.0 / 9.0);
+    float d = (float)(960.0 * (k - 1.0));
+    float out = x < 0 ? x - d : x > 0 ? x + d : x;
+    static _Atomic unsigned next;  // (where the pieces were put: game_hud_near)
+    bool seen = false;
+    for (int i = 0; i < 16; i++) seen |= fabsf(g_hud_put[i].x - out) < 1 && (g_hud_put[i].y == g_hud_y ||
+                                                                           (isnan(g_hud_put[i].y) && isnan(g_hud_y)));
+    if (!seen) {
+        unsigned j = next++ % 16;
+        g_hud_put[j].x = out, g_hud_put[j].y = g_hud_y;
+        static int log_ui = -1;
+        if (log_ui < 0) log_ui = getenv("LARECOMP_LOG_UI") != NULL;
+        if (log_ui) LOG("[ui] HUD piece at x %.0f (was %.0f)\n", out, x);
+    }
+    return out;
+}
+
+static struct { uint64_t piece; float moved, x; } g_side[32];  // (right-hand pieces: ui_side_pieces_frame)
+static int g_n_side;
+
+// A 2D piece the game has just made (tools/patches.py: the piece object, its model's name): the battle's pieces at the
+// screen's right side - the Hint / Cheer / Flee / Buy Time buttons ("MeterButton"), the Ring Moves panel ("RingInfo")
+// and the guide along the bottom ("KeyGuideBar") - go to the window's right side with the HUD's setting (their
+// position, +0x30, the model's offset: 0 as made; ui_side_pieces_frame). (test) LARECOMP_LOG_UI=1 logs each model's
+// name the first time one is made.
+void rt_ui_piece_made(uint64_t piece, uint64_t name_ptr) {
+    char n[48] = "";
+    if (name_ptr >= MAIN_BASE && name_ptr < HEAP_BASE + HEAP_MAX)
+        snprintf(n, sizeof n, "%s", (const char *)(uintptr_t)name_ptr);
+    static int log_ui = -1;
+    if (log_ui < 0) log_ui = getenv("LARECOMP_LOG_UI") != NULL;
+    if (log_ui) {
+        static char seen[256][48];
+        static int nseen;
+        bool was = false;
+        for (int i = 0; i < nseen && !was; i++) was = !strcmp(seen[i], n);
+        if (!was && nseen < 256) {
+            snprintf(seen[nseen++], 48, "%s", n);
+            LOG("[ui] piece \"%s\" (%llx)\n", n, (unsigned long long)piece);
+        }
+    }
+    static const char *const right[] = {"MeterButton", "RingInfo", "KeyGuideBar"};
+    bool is_right = false;
+    for (unsigned i = 0; i < sizeof right / sizeof right[0]; i++) is_right |= !strcmp(n, right[i]);
+    const char *more = getenv("LARECOMP_UI_RIGHT");  // (test) more models' names, "a,b,c": right-hand pieces too
+    for (const char *p = more; p && *p && !is_right;) {
+        size_t l = strcspn(p, ",");
+        is_right = l == strlen(n) && !strncmp(p, n, l);
+        p += l + (p[l] == ',');
+    }
+    int i = 0;
+    while (i < g_n_side && g_side[i].piece != piece) i++;
+    if (is_right && piece) {
+        if (i == g_n_side && g_n_side < 32) g_n_side++;
+        if (i < 32) g_side[i].piece = piece, g_side[i].moved = 0, g_side[i].x = NAN;
+    } else if (i < g_n_side) {
+        g_side[i] = g_side[--g_n_side];  // (its pool slot is another piece now)
+    }
+}
+
+// Each frame (game_pace_present): the right-hand pieces as far right as the HUD's setting puts the HUD (rt_hud_x) -
+// again after the game moves one itself (its position isn't where this left it)
+static void ui_side_pieces_frame(void) {
+    for (int i = 0; i < g_n_side; i++) {
+        volatile float *px = (volatile float *)(uintptr_t)(g_side[i].piece + 0x30);
+        float now = *px;
+        if (now != g_side[i].x) g_side[i].moved = 0;  // (the game's own position: from it)
+        float base = now - g_side[i].moved;
+        float want = rt_hud_x(base + 0.5f) - 0.5f - base;  // (0 as made: counted as the right side's)
+        *px = base + want;
+        g_side[i].moved = want, g_side[i].x = base + want;
+    }
+}
+
+// A 2D draw from x0 to x1 (UI units) is at a HUD piece rt_hud_pos put out past the 16:9 screen's side - exec.c leaves
+// it, not 2D parked out of view: a left-hand piece's text and icons are from a little left of its place to 450 right
+// of it, a right-hand piece's the other way round
+// (and within 150 up or down of it, when its y is known)
+bool game_hud_near(float x0, float x1, float y0, float y1) {
+    for (int i = 0; i < 16; i++) {
+        float p = g_hud_put[i].x, py = g_hud_put[i].y;
+        if (!isnan(py) && (y1 < py - 150 || y0 > py + 150)) continue;
+        if (p < 0 && x1 >= p - 100 && x0 <= p + 450) return true;
+        if (p > 0 && x0 <= p + 100 && x1 >= p - 450) return true;
+    }
+    return false;
+}
+
+// A field HUD piece's position as the game places it (tools/patches.py HUD_POS_STORES: x, y, ... at pos): its x out to
+// the side (rt_hud_x)
+void rt_hud_pos(uint64_t pos) {
+    volatile float *p = (volatile float *)(uintptr_t)pos;
+    static int watch = -1;  // (test) LARECOMP_WATCH_HUD=1: who reads a HUD piece's position (runtime/dispatch.c watch)
+    if (watch < 0) watch = getenv("LARECOMP_WATCH_HUD") != NULL;
+    if (watch == 1) {
+        extern uint64_t g_watch_lo, g_watch_hi;
+        extern void watch_arm(void);
+        g_watch_lo = pos, g_watch_hi = pos + 16, watch = 2;
+        LOG("[ui] watching HUD piece position %llx\n", (unsigned long long)pos);
+        watch_arm();
+    }
+    g_hud_y = p[1];
+    p[0] = rt_hud_x(p[0]);
+    g_hud_y = NAN;
+}
+
+// 2D past the 16:9 screen's sides is out of view as the game means it (exec.c): in the field - not in battles, where
+// its pieces at the side are moved there (ui_side_pieces_frame), nor in menus (kept to the 16:9 middle)
+bool game_ui_hide_parked(void) { return (*(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8) & 0x48) == 0; }
+
+// A menu is up (the pause menu: the game's pause flags, [main + 0x184a0d8], have bit 3 - 0x9 with the menu, 0x5 in
+// talks and events, 0x41 in battles, 0 in play): exec.c keeps its 2D to the 16:9 middle, the HUD stays in place.
+bool game_ui_menu(void) { return (*(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8) & 8) != 0; }
+
+// The widening the game's UI was last drawn with (1: none, or not yet)
+double game_ui_widened(void) {
+    uint32_t kb = g_ui_k_bits;
+    float k;
+    memcpy(&k, &kb, 4);
+    return kb && k > 1.0f ? k : 1.0;
+}
+
 // The game's world-to-screen projection, as it stores its result (tools/patches.py; the point's x and y on the
 // screen, -1..1, through the camera's view and projection): for the UI that places things over characters - speech
 // bubbles' tails, prompts - x goes into the middle 16:9's terms when the camera's projection is widened
@@ -342,4 +626,12 @@ void rt_proj_out_entered(uint64_t ret, uint64_t out_addr) {
     uint64_t params = cam ? *(uint64_t *)(uintptr_t)(cam + 0x200) : 0;  // (the camera's: near, far, field of view, aspect)
     if (!params || *(uint32_t *)(uintptr_t)(params + 0x20) != 0x3FE38E39u) return;  // (not a widened camera)
     out[0] = (float)(out[0] * k);
+}
+
+// Reboot: the UI cameras are made again
+RT_ON_RESET(ui_cameras_reset) {
+    g_n_ui_projections = 0;
+    g_making_ui_camera = 0;
+    g_ui_k_bits = 0;
+    g_n_side = 0;
 }

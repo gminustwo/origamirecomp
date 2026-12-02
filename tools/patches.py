@@ -37,6 +37,114 @@ PATCHES[0x700026a44c] = lambda gen, a: (gen.lift(a).code + ' { extern void rt_pr
 PATCHES[0x700026a460] = PATCHES[0x700026a320]
 PATCHES[0x700026a58c] = PATCHES[0x700026a44c]
 
+# The game's 2D projections (0x7000266240: an orthographic camera's matrix from its bounds - left at +8, right at +0xc,
+# bottom +0x10, top +0x14 of the projection's parameters, x0): the UI's ("camera2d", "btlCamera2d": -960..960 by
+# -540..540, the 1920x1080 screen) and the fades' ("fade_camera") go through runtime/hle/game.c rt_ortho_x - as wide
+# as the window when it's wider than 16:9 (Video tab "Aspect ratio": Unlocked), so the 2D is drawn in the window's
+# shape, not stretched, and not boxed into its 16:9 middle (exec.c ui_boxed). Each load of left or right: the first
+# two with their base register's write-back (`ldr s0, [x20, #8]!`, `ldr s1, [x21, #0xc]!`), then the reloads after
+# 0x7000266750 (`ldr s0, [x20]` / `ldr s1, [x21]`, and `ldr s2, [x20]` / `ldr s3, [x21]` for the planes at its end).
+# Each entry: (float register, base register, write-back, offset of the bound from the parameters).
+ORTHO_X_LOADS = {
+    0x7000266274: (0, 20, 8, 8),
+    0x700026627c: (1, 21, 0xc, 0xc),
+    0x7000266310: (0, 20, 0, 8),
+    0x7000266314: (1, 21, 0, 0xc),
+    0x7000266400: (2, 20, 0, 8),
+    0x7000266404: (3, 21, 0, 0xc),
+}
+
+
+def _ortho_x(gen, a):
+    s, b, wb, off = ORTHO_X_LOADS[a]
+    # (the instruction must be the one described: `ldr sS, [xB, #wb]!` or `ldr sS, [xB]`)
+    want = (0xbc400c00 | (wb & 0x1ff) << 12 | b << 5 | s) if wb else (0xbd400000 | b << 5 | s)
+    assert gen.word(a) == want, f'{a:#x}: not ldr s{s}, [x{b}{", #%#x]!" % wb if wb else "]"}'
+    base = f'c->x[{b}]' if wb else f'(c->x[{b}] - {off:#x}ull)'
+    return (f'{{ extern uint32_t rt_ortho_x(uint64_t, uint32_t); uint64_t p = {base}; '
+            + (f'c->x[{b}] += {wb:#x}ull; ' if wb else '')
+            + f'c->v[{s}] = rt_ortho_x(p, LD32(p + {off:#x}ull)); }}')
+
+
+for _a in ORTHO_X_LOADS:
+    PATCHES[_a] = _ortho_x
+
+# Which 2D projections are the UI's: the camera being made (0x70002702b0: x2 its settings, a name first) is noted as
+# it starts (`mov x20, x2`) and forgotten once its setup (0x7000269e40, which makes its projection) has run (`add
+# x22, x19, #0x230`); rt_ortho_x widens the projections made meanwhile for "camera2d" / "btlCamera2d" - and later
+# ones of the same projection. Not "fade_camera": the fades and the battle's paper-folding transition (pieces of a
+# picture of the screen as it was) are drawn through it, and stretched across the window they match what was there.
+def _own(gen, a):  # (the instruction's own code, as gen.py would emit it)
+    li = gen.lift(a)
+    return _emit_asm_batch([li.asm]) if li.kind == 'asm' else li.code
+
+
+PATCHES[0x70002702cc] = lambda gen, a: ('{ extern void rt_camera_making(uint64_t); rt_camera_making(c->x[2]); } '
+                                        + _own(gen, a))
+PATCHES[0x70002702dc] = lambda gen, a: '{ extern void rt_camera_making(uint64_t); rt_camera_making(0); } ' + _own(gen, a)
+
+# The field HUD's pieces to the window's sides (Video tab "HUD": at the edges / 21:9 / in the middle): each update the
+# HUD (its object x19, 0x7000445000) puts its HP, coins, confetti bag and timer (pieces at x19+0x48 / +0x50 / +0x68 /
+# +0x70) where its layout's bones are (Hud_Layout.bfres Lct_HP / Lct_Coin / Lct_Kamipera / Lct_Timer, two layouts:
+# x19+0x128.. and +0x148..) - `str qN, [x8, #0x30]`, the piece's position, from the bone's at +0xd0. After each, the
+# position (x, y) goes through runtime/hle/game.c rt_hud_pos: x out toward the side it's on by what the UI was
+# widened.
+HUD_POS_STORES = (0x700044505c, 0x7000445078, 0x7000445094, 0x70004450b0,
+                  0x700044515c, 0x700044517c, 0x700044519c, 0x70004451bc)
+
+
+def _hud_pos(gen, a):
+    w = gen.word(a)
+    assert (w & 0xFFFFFFE0) == 0x3D800000 | 3 << 10 | 8 << 5, f'{a:#x}: not str q, [x8, #0x30]'
+    return (_own(gen, a) + ' { extern void rt_hud_pos(uint64_t); rt_hud_pos(c->x[8] + 0x30); }')
+
+
+for _a in HUD_POS_STORES:
+    PATCHES[_a] = _hud_pos
+
+# Each 2D piece the game makes (0x700046c6d0: the piece x20, from its pool, its model loaded by 0x7000472a10 from the
+# name in x22), once its model is in (`mov x8, x20` after that call): runtime/hle/game.c rt_ui_piece_made, which moves
+# the battle's right-hand pieces to the window's side as the HUD's are (rt_hud_x).
+PATCHES[0x700046c820] = lambda gen, a: ('{ extern void rt_ui_piece_made(uint64_t, uint64_t); '
+                                        'rt_ui_piece_made(c->x[20], c->x[22]); } ' + _own(gen, a))
+
+# Whole frame steps above 60 FPS: countdowns that take their clock's frame step (a float, in 60 Hz vsyncs: 2 at 30
+# FPS) as a whole number - `ldr sN, [xB, #off]` from the frame-step object ([main + 0x184a020]; +0x68 the step of its
+# clock at +0x58, +0xa0 of the one at +0x90) and `fcvtzs wD, sN` right after - get it from runtime/hle/game.c
+# rt_whole_steps, which adds a fractional step up from frame to frame (the step's address names the clock). The
+# battle's ring timer (0x70008da720 counting up, 0x70008da79c down: the timer object's +0x220), the HUD's countdowns
+# (0x70008d5660 / 0x70008d70f0: +0xb1c; 0x7000444e88: +0x198, from 120; 0x7000444f80: +0x194, from 180) and two
+# counters (0x7000340844, 0x700056c4d8). Each entry: (destination w, float s, base x, offset).
+WHOLE_STEP_SITES = {
+    0x7000340844: (8, 0, 8, 0x68),
+    0x7000444e88: (13, 0, 13, 0x68),
+    0x7000444f80: (9, 0, 9, 0x68),
+    0x700056c4d8: (8, 0, 8, 0xa0),
+    0x70008d5660: (9, 0, 9, 0x68),
+    0x70008d70f0: (9, 0, 9, 0x68),
+    0x70008da720: (8, 2, 8, 0x68),
+    0x70008da79c: (8, 2, 8, 0x68),
+}
+
+
+# The ring timer counting down goes through rt_ring_countdown instead: the same, but none while the Cheats tab's
+# Infinite ring time is on (the timer stands still).
+RING_COUNTDOWN = 0x70008da79c
+
+
+def _whole_step(gen, a):
+    d, s, b, off = WHOLE_STEP_SITES[a]
+    # (the instructions must be the ones described: `fcvtzs wD, sS` here, `ldr sS, [xB, #off]` before it)
+    assert gen.word(a) == 0x1e380000 | s << 5 | d, f'{a:#x}: not fcvtzs w{d}, s{s}'
+    assert gen.word(a - 4) == 0xbd400000 | (off // 4) << 10 | b << 5 | s, f'{a - 4:#x}: not ldr s{s}, [x{b}, #{off:#x}]'
+    fn = 'rt_ring_countdown' if a == RING_COUNTDOWN else 'rt_whole_steps'
+    return (f'{{ extern int32_t {fn}(uint64_t, float); '
+            f'c->x[{d}] = (uint32_t){fn}(c->x[{b}] + {off:#x}ull, VSF32({s})); }}')
+
+
+for _a in WHOLE_STEP_SITES:
+    PATCHES[_a] = _whole_step
+
 # ------------------------------------------------------------ built-in mods (the Video and Gameplay tabs)
 # A built-in mod is a switch: each entry is the instruction a mod puts at that address, and the game runs it while the
 # mod's setting is on (runtime/hle/game.c rt_mod), its own instruction otherwise - no rebuild to turn one on or off.

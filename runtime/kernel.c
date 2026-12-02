@@ -275,8 +275,15 @@ volatile int g_rt_unwind;
 static KThread *g_threads;  // every thread of this boot (g_klock)
 
 void rt_unwind_point(void) {
-    if (__builtin_expect(g_rt_unwind, 0) && t_cur) longjmp(t_cur->unwind, 1);
+    if (__builtin_expect(g_rt_unwind, 0) && t_cur) {
+        extern void fiber_before_unwind(void);  // (hle/fiber.c: from a game fiber, back to the thread's own stack)
+        fiber_before_unwind();
+        longjmp(t_cur->unwind, 1);
+    }
 }
+
+// (hle/fiber.c) A host thread running a game fiber in the game thread's place: as that thread to the kernel
+void kernel_adopt_thread(KThread *t) { t_cur = t; }
 
 static void *thread_main(void *arg) {
     KThread *t = arg;

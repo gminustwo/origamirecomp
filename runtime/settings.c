@@ -272,6 +272,8 @@ void settings_load(void) {
         else if (!strcmp(key, "infinite_power_bombs")) g_settings.inf_power_bombs = atoi(val) != 0;
         else if (!strcmp(key, "cheat_infinite_hp")) g_settings.cheat_inf_hp = atoi(val) != 0;
         else if (!strcmp(key, "cheat_max_coins")) g_settings.cheat_max_coins = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_infinite_confetti")) g_settings.cheat_inf_confetti = atoi(val) != 0;
+        else if (!strcmp(key, "cheat_infinite_ring_time")) g_settings.cheat_inf_ring_time = atoi(val) != 0;
         else if (!strcmp(key, "unlock_hard")) g_settings.unlock_hard = atoi(val) != 0;
         else if (!strcmp(key, "wiimote")) g_settings.wiimote = atoi(val) != 0;
         else if (!strcmp(key, "wiimote_mid")) sscanf(val, "%f %f", &g_settings.wiimote_mid[0], &g_settings.wiimote_mid[1]);
@@ -449,7 +451,8 @@ static void write_settings(void *o) {
             g_settings.hint_seconds, g_settings.hint_on_l3, g_settings.inf_energy, g_settings.inf_missiles,
             g_settings.inf_power_bombs);
     put(o, "unlock_hard = %d\n", g_settings.unlock_hard);
-    put(o, "cheat_infinite_hp = %d\ncheat_max_coins = %d\n", g_settings.cheat_inf_hp, g_settings.cheat_max_coins);
+    put(o, "cheat_infinite_hp = %d\ncheat_max_coins = %d\ncheat_infinite_confetti = %d\ncheat_infinite_ring_time = %d\n",
+        g_settings.cheat_inf_hp, g_settings.cheat_max_coins, g_settings.cheat_inf_confetti, g_settings.cheat_inf_ring_time);
     put(o, "wiimote = %d\nwiimote_mid = %.4f %.4f\nwiimote_area = %.2f\nwiimote_smooth = %.2f\n", g_settings.wiimote,
             g_settings.wiimote_mid[0], g_settings.wiimote_mid[1], g_settings.wiimote_area, g_settings.wiimote_smooth);
     if (g_settings.steam_controller_direct) put(o, "steam_controller_direct = 1\n");  // (written only when set)
