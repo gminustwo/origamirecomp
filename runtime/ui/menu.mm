@@ -839,6 +839,9 @@ static void tab_cheats_origami(void) {  // (runtime/hle/game.c cheats_frame)
     if (opt_toggle("Max coins", &g_settings.cheat_max_coins, false,
                    "999,999 coins, kept full while it's on. They stay in your save once saved."))
         settings_save();
+    if (opt_toggle("Infinite confetti", &g_settings.cheat_inf_confetti, false,
+                   "The confetti bag stays full: throwing confetti to fill holes doesn't empty it."))
+        settings_save();
     cheat_files_section();
     opt_end();
 }

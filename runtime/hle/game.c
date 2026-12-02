@@ -104,15 +104,22 @@ uint64_t game_update_busy_ns(void) { return 0; }
 // The Cheats tab (runtime/ui/menu.mm tab_cheats_origami), each frame: through the game's pointer to Mario's own
 // record (main + 0x184a078; found 2026-12-01 with LARECOMP_MEMSCAN on a save at 50/70 HP and 9921 coins, and checked
 // by writing them: the HUD showed what was written), HP (+0x140) kept at its most (+0x144) and coins (+0x148) at
-// 999,999. Nothing written while the record isn't there or isn't one (the title screen; a most HP that can't be).
+// 999,999; the confetti in the bag (+0x150, a double) at what the bag holds (+0x158, a double: 500 on that save;
+// 100 written there showed the HUD's bag deflated and red, the game's own look for a bag running low - 2026-12-02).
+// Nothing written while the record isn't there or isn't one (the title screen; a most HP or bag that can't be).
 static void cheats_frame(void) {
-    if (!g_settings.cheat_inf_hp && !g_settings.cheat_max_coins) return;
+    if (!g_settings.cheat_inf_hp && !g_settings.cheat_max_coins && !g_settings.cheat_inf_confetti) return;
     uint64_t p = *(volatile uint64_t *)(uintptr_t)(MAIN_BASE + 0x184a078);
     if (p < HEAP_BASE || p >= HEAP_BASE + HEAP_MAX - 0x200) return;
     volatile int32_t *hp = (volatile int32_t *)(uintptr_t)(p + 0x140), *max_hp = hp + 1, *coins = hp + 2;
     if (*max_hp <= 0 || *max_hp > 9999 || *hp < 0 || *coins < 0) return;
     if (g_settings.cheat_inf_hp && *hp != *max_hp) *hp = *max_hp;
     if (g_settings.cheat_max_coins && *coins != 999999) *coins = 999999;
+    if (g_settings.cheat_inf_confetti) {
+        volatile double *confetti = (volatile double *)(uintptr_t)(p + 0x150), *bag = confetti + 1;
+        double most = *bag;
+        if (most > 0 && most <= 1e6 && *confetti != most) *confetti = most;
+    }
 }
 
 // The Switch presents at the display's vsync times the window's present interval and blocks until then; the host
