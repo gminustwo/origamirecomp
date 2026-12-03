@@ -1188,6 +1188,53 @@ static void renderer_speakers(Renderer *r) {
     r->out_ch = g_out_ch = ch;
 }
 
+// Waiting for an SDL stream to drain to `limit` bytes queued - but not forever: a device that stops playing (the PC's
+// audio asleep, a headset unplugged, the TV turned off) never drains it, and the game, whose sound waits on this,
+// froze with it. When the queue hasn't gone down for 120 ms (or 400 ms in all) the device counts as stalled: the wait
+// gives up (true) and the caller keeps time by the clock instead, as with no device; the queue is kept under a second
+// of sound meanwhile; the waits come back once the device takes sound again (its queue going down). (The idea from
+// OrigamiKingRecomp, MIT - WenVil, commit 6d2b7f2: audio_wait_drain_bounded.)
+typedef struct { bool stalled; int prev_q, warns; } Drain;
+static uint64_t drain_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+static bool wait_drain(SDL_AudioStream *st, int limit, int second_bytes, volatile bool *quit, Drain *d, const char *tag) {
+    int q = SDL_GetAudioStreamQueued(st);
+    if (d->stalled) {
+        if (q < d->prev_q || q <= limit) {  // (taking sound again)
+            d->stalled = false;
+            LOG("[%s] the audio device plays again\n", tag);
+        } else {
+            if (q > second_bytes) SDL_ClearAudioStream(st), q = 0;
+            d->prev_q = q;
+            return true;
+        }
+    }
+    if (q <= limit) return false;
+    SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(st);
+    if (dev && SDL_AudioDevicePaused(dev)) SDL_ResumeAudioStreamDevice(st);
+    uint64_t t0 = drain_now_ns(), tp = t0;
+    int best = q;
+    while (!*quit) {
+        q = SDL_GetAudioStreamQueued(st);
+        if (q <= limit) return false;
+        uint64_t now = drain_now_ns();
+        if (q < best) best = q, tp = now;
+        if (now - tp >= 120000000ull || now - t0 >= 400000000ull) {
+            if (d->warns++ < 8)
+                LOG("[%s] the audio device stopped taking sound (%d bytes queued, device %u%s): the game goes on "
+                    "without waiting for it\n", tag, q, (unsigned)dev, dev && SDL_AudioDevicePaused(dev) ? ", paused" : "");
+            d->stalled = true, d->prev_q = q;
+            return true;
+        }
+        struct timespec ts = {0, 1000000};
+        nanosleep(&ts, NULL);
+    }
+    return false;
+}
+
 // (the kernel's short-stall report, runtime/kernel.c: whether this thread kept going while the game stood still)
 _Atomic uint64_t g_audio_ticks;
 static void *renderer_tick(void *arg) {
@@ -1209,15 +1256,17 @@ static void *renderer_tick(void *arg) {
         }
     }
     int speakers = g_settings.speakers, since = 0;
+    Drain drain = {0};
     while (!r->quit) {
+        bool timed = !r->stream;
         if (r->stream) {
             // (the device looked at once a second: a lock each time, and a change can wait that long)
             if (speakers != g_settings.speakers || ++since >= 200) speakers = g_settings.speakers, since = 0, renderer_speakers(r);
-            while (SDL_GetAudioStreamQueued(r->stream) / (r->out_ch * (int)sizeof(float)) >= target && !r->quit) {
-                struct timespec ts = {0, 1000000};
-                nanosleep(&ts, NULL);
-            }
-        } else {
+            int fb = r->out_ch * (int)sizeof(float);  // (bytes a frame)
+            timed = wait_drain(r->stream, target * fb - 1, (int)r->sample_rate * fb, &r->quit, &drain, "audren");
+            if (!timed) next = 0;
+        }
+        if (timed) {
             clock_gettime(CLOCK_MONOTONIC, &now);
             uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
             if (!next) next = t;
@@ -1815,6 +1864,7 @@ static void *audout_thread(void *arg) {
             dev_frames = 1024;
         target = 2 * dev_frames * 2 * (int)ch;  // bytes of s16 at the source rate (close enough at 48 kHz)
     }
+    Drain drain = {0};
     while (!a->quit) {
         pthread_mutex_lock(&a->lock);
         uint64_t size = 0, tag = 0, data = 0;
@@ -1822,11 +1872,13 @@ static void *audout_thread(void *arg) {
         pthread_mutex_unlock(&a->lock);
         if (!size) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); continue; }
         uint64_t frames = size / (2 * ch);
+        bool timed = !a->stream;
         if (a->stream) {
             apply_gain(a->stream);
             if (data) SDL_PutAudioStreamData(a->stream, (const void *)(uintptr_t)data, (int)size);
-            while (SDL_GetAudioStreamQueued(a->stream) > target && !a->quit) { struct timespec ts = {0, 1000000}; nanosleep(&ts, NULL); }
-        } else {
+            timed = wait_drain(a->stream, target, (int)(a->rate ? a->rate : 48000) * 2 * (int)ch, &a->quit, &drain, "audout");
+        }
+        if (timed) {
             uint64_t ns = frames * 1000000000ull / (a->rate ? a->rate : 48000);
             struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
             nanosleep(&ts, NULL);

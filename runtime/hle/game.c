@@ -135,6 +135,37 @@ int32_t rt_whole_steps(uint64_t key, float step) {
     return slot[i].whole;
 }
 
+// The same for a step handed to an animation (tools/patches.py WHOLE_STEP_ARGS: the battle's action list sliding in),
+// added up per animation (obj) instead of per clock: a table of the animations stepped lately (each frame's first call
+// adds that frame's step; another call in the same frame gets the same whole steps). An animation not stepped for 10 s
+// gives its place up. (The game's own number at 30 and 60 FPS, a step of 0 - nothing to add - and when the table is
+// full.)
+uint32_t rt_whole_steps_of(uint64_t obj, float step) {
+    uint32_t own = !(step > 0) ? 0 : step >= 4294967295.0f ? UINT32_MAX : (uint32_t)step;
+    static int off = -1;  // (test) LARECOMP_NO_WHOLE_STEPS=1: the game's own number, to compare
+    if (off < 0) off = getenv("LARECOMP_NO_WHOLE_STEPS") != NULL;
+    if (off || !(step > 0 && step < 1000) || !rt_mod(MOD_FPS_FREE)) return own;
+    enum { N = 512 };
+    static struct { uint64_t obj; uint32_t frame; float acc; uint32_t whole; } slot[N];
+    uint32_t frame = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a000);  // (the game's frame number)
+    unsigned h = (unsigned)((obj >> 4) * 2654435761u) % N, i = h, free = N;
+    for (unsigned n = 0; n < 32; n++, i = (i + 1) % N) {
+        if (slot[i].obj == obj) break;
+        if (free == N && (!slot[i].obj || frame - slot[i].frame > 1200)) free = i;  // (empty, or long unused)
+    }
+    if (slot[i].obj != obj) {
+        if (free == N) return own;
+        i = free, slot[i].obj = obj, slot[i].frame = frame - 1, slot[i].acc = 0;
+    }
+    if (slot[i].frame != frame) {
+        slot[i].frame = frame;
+        slot[i].acc += step;
+        slot[i].whole = (uint32_t)slot[i].acc;
+        slot[i].acc -= (float)slot[i].whole;
+    }
+    return slot[i].whole;
+}
+
 // The battle ring's timer counting down (tools/patches.py RING_COUNTDOWN: 0x70008da79c, the timer object's +0x220,
 // in 1/60 s): its whole steps, or none while the Cheats tab's Infinite ring time is on - the timer stands still where
 // the battle set it (and the steps still add up, so it goes on evenly when the cheat is turned off).
@@ -299,9 +330,17 @@ void rt_game_alloc_done(Cpu *c) {
 // The 3D camera's aspect ratio as its projection is made (tools/patches.py, each time a camera's projection is worked
 // out): a camera with the game's 16:9 (1.7777778f, what a room's camera is given) gets the window's shape when the
 // picture is wider (Video tab "Aspect ratio": Unlocked; runtime/nvn/output_scale.c widens the render targets to
-// match). Other shapes - cameras of the game's own for something else - stay as they are. A change of the widening is
-// logged, and (test) LARECOMP_LOG_CAM=1 logs how many projections are worked out, every 300 frames.
+// match). 16:9 to within float rounding: a camera blended between two (going through a door, the camera easing to a
+// new spot) can come out a step off it (1.7777779f, 3fe38e3a - seen leaving Overlook Tower) - taken for another shape,
+// that frame was drawn at 16:9 stretched across the window, the picture jumping wider and back. Other shapes - cameras
+// of the game's own for something else - stay as they are. A change of the widening is logged, and (test)
+// LARECOMP_LOG_CAM=1 logs how many projections are worked out, every 300 frames, and shapes near 16:9 left as they are.
 static double g_cam_k = 1.0;  // (the widening rt_cam_aspect last applied: rt_proj_out_entered)
+static bool is_16_9(uint32_t bits) {
+    float a;
+    memcpy(&a, &bits, 4);
+    return fabsf(a - 16.0f / 9.0f) < 1e-4f;
+}
 uint32_t rt_cam_aspect(uint64_t cam, uint32_t aspect) {
     extern double output_scale_shape(void);
     extern uint64_t renderer_present_count(void);
@@ -318,7 +357,22 @@ uint32_t rt_cam_aspect(uint64_t cam, uint32_t aspect) {
             counted_at = fr, n = 0;
         }
     }
-    if (aspect != 0x3FE38E39u) return aspect;
+    if (!is_16_9(aspect)) {
+        float af;
+        memcpy(&af, &aspect, 4);
+        static uint32_t told[16];  // (test) LARECOMP_LOG_CAM=1: shapes near 16:9 that aren't it, once each
+        static int ntold;
+        if (log_cam && fabsf(af - 16.0f / 9.0f) < 0.05f && ntold < 16) {
+            bool was = false;
+            for (int i = 0; i < ntold; i++) was |= told[i] == aspect;
+            if (!was) {
+                told[ntold++] = aspect;
+                LOG("[camera] aspect %.7f (%08x) near 16:9, left as is (camera %#llx, frame %llu)\n", (double)af, aspect,
+                    (unsigned long long)cam, (unsigned long long)renderer_present_count());
+            }
+        }
+        return aspect;
+    }
     double k = widescreen_allowed() ? output_scale_shape() : 1.0;
     if (!(k > 1.005)) k = 1.0;
     if (k != last_k) {  // (a new window shape or setting: once)
@@ -402,8 +456,12 @@ uint32_t rt_ortho_x(uint64_t params, uint32_t bits) {
 // side it's on by the room the widening made (Video tab "HUD": at the window's edges, the default; within 21:9; or
 // left in the middle) - 320 units at 21:9 with the edges, 960 at 32:9.
 double game_ui_widened(void);
-static struct { float x, y; } g_hud_put[16];  // (the last places rt_hud_pos put HUD pieces; y NAN: any)
-static float g_hud_y = NAN;  // (the y of the piece rt_hud_pos is placing)
+static struct { float x, y0, y1; bool field; } g_hud_put[16];  // (the last places HUD pieces were put out to, the
+                                                                // heights their draws span - y0 NAN: any - and
+                                                                // whether they're the field's alone)
+static float g_hud_y0 = NAN, g_hud_y1 = NAN;  // (the heights the piece being placed spans)
+static bool g_hud_field;  // (it's shown in the field alone: the button guide, the area's name - not over menus)
+static bool same_f(float a, float b) { return a == b || (isnan(a) && isnan(b)); }
 float rt_hud_x(float x) {
     double k = game_ui_widened();
     static int env = -2;  // (test) LARECOMP_HUD=edges|21:9|middle: instead of the setting
@@ -412,18 +470,18 @@ float rt_hud_x(float x) {
         env = !e ? -1 : !strcmp(e, "middle") ? HUD_MIDDLE : !strcmp(e, "21:9") ? HUD_21_9 : HUD_EDGES;
     }
     int place = env >= 0 ? env : g_settings.hud;
-    bool game_ui_menu(void);
-    if (place == HUD_MIDDLE || !(k > 1.0) || game_ui_menu()) return x;
+    if (place == HUD_MIDDLE || !(k > 1.0)) return x;
     if (place == HUD_21_9 && k > (21.0 / 9.0) / (16.0 / 9.0)) k = (21.0 / 9.0) / (16.0 / 9.0);
     float d = (float)(960.0 * (k - 1.0));
     float out = x < 0 ? x - d : x > 0 ? x + d : x;
     static _Atomic unsigned next;  // (where the pieces were put: game_hud_near)
     bool seen = false;
-    for (int i = 0; i < 16; i++) seen |= fabsf(g_hud_put[i].x - out) < 1 && (g_hud_put[i].y == g_hud_y ||
-                                                                           (isnan(g_hud_put[i].y) && isnan(g_hud_y)));
+    for (int i = 0; i < 16; i++)
+        seen |= fabsf(g_hud_put[i].x - out) < 1 && same_f(g_hud_put[i].y0, g_hud_y0) &&
+                same_f(g_hud_put[i].y1, g_hud_y1) && g_hud_put[i].field == g_hud_field;
     if (!seen) {
         unsigned j = next++ % 16;
-        g_hud_put[j].x = out, g_hud_put[j].y = g_hud_y;
+        g_hud_put[j].x = out, g_hud_put[j].y0 = g_hud_y0, g_hud_put[j].y1 = g_hud_y1, g_hud_put[j].field = g_hud_field;
         static int log_ui = -1;
         if (log_ui < 0) log_ui = getenv("LARECOMP_LOG_UI") != NULL;
         if (log_ui) LOG("[ui] HUD piece at x %.0f (was %.0f)\n", out, x);
@@ -431,7 +489,8 @@ float rt_hud_x(float x) {
     return out;
 }
 
-static struct { uint64_t piece; float moved, x; } g_side[32];  // (right-hand pieces: ui_side_pieces_frame)
+static struct { uint64_t piece; float moved, x; char name[24]; unsigned rewrites; } g_side[32];  // (right-hand
+                                                                       // pieces: ui_side_pieces_frame)
 static int g_n_side;
 
 // A 2D piece the game has just made (tools/patches.py: the piece object, its model's name): the battle's pieces at the
@@ -455,6 +514,16 @@ void rt_ui_piece_made(uint64_t piece, uint64_t name_ptr) {
             LOG("[ui] piece \"%s\" (%llx)\n", n, (unsigned long long)piece);
         }
     }
+    {   // (test) LARECOMP_WATCH_PIECE=<model name>: who touches the first such piece's position
+        const char *w = getenv("LARECOMP_WATCH_PIECE");
+        extern uint64_t g_watch_lo, g_watch_hi;
+        if (w && !strcmp(w, n) && !g_watch_lo && piece) {
+            extern void watch_arm(void);
+            g_watch_lo = piece + 0x30, g_watch_hi = piece + 0x3c;
+            LOG("[ui] watching %s's position %llx\n", n, (unsigned long long)g_watch_lo);
+            watch_arm();
+        }
+    }
     static const char *const right[] = {"MeterButton", "RingInfo", "KeyGuideBar"};
     bool is_right = false;
     for (unsigned i = 0; i < sizeof right / sizeof right[0]; i++) is_right |= !strcmp(n, right[i]);
@@ -468,37 +537,245 @@ void rt_ui_piece_made(uint64_t piece, uint64_t name_ptr) {
     while (i < g_n_side && g_side[i].piece != piece) i++;
     if (is_right && piece) {
         if (i == g_n_side && g_n_side < 32) g_n_side++;
-        if (i < 32) g_side[i].piece = piece, g_side[i].moved = 0, g_side[i].x = NAN;
+        if (i < 32) {
+            g_side[i].piece = piece, g_side[i].moved = 0, g_side[i].x = NAN, g_side[i].rewrites = 0;
+            snprintf(g_side[i].name, sizeof g_side[i].name, "%s", n);
+            const char *w = getenv("LARECOMP_WATCH_SIDE");  // (test) a side piece's name: who touches its position
+            extern uint64_t g_watch_lo, g_watch_hi;
+            if (w && !strcmp(w, n) && !g_watch_lo) {
+                extern void watch_arm(void);
+                g_watch_lo = piece + 0x30, g_watch_hi = piece + 0x3c;
+                LOG("[ui] watching %s's position %llx\n", n, (unsigned long long)g_watch_lo);
+                watch_arm();
+            }
+        }
     } else if (i < g_n_side) {
         g_side[i] = g_side[--g_n_side];  // (its pool slot is another piece now)
     }
 }
 
-// Each frame (game_pace_present): the right-hand pieces as far right as the HUD's setting puts the HUD (rt_hud_x) -
-// again after the game moves one itself (its position isn't where this left it)
-static void ui_side_pieces_frame(void) {
-    for (int i = 0; i < g_n_side; i++) {
-        volatile float *px = (volatile float *)(uintptr_t)(g_side[i].piece + 0x30);
-        float now = *px;
-        if (now != g_side[i].x) g_side[i].moved = 0;  // (the game's own position: from it)
-        float base = now - g_side[i].moved;
-        float want = rt_hud_x(base + 0.5f) - 0.5f - base;  // (0 as made: counted as the right side's)
-        *px = base + want;
-        g_side[i].moved = want, g_side[i].x = base + want;
+// Side piece i as far right as the HUD's setting puts the HUD (rt_hud_x): from the game's own position, or again from
+// it after the game set it anew (its position isn't where this left it)
+static void side_piece_place(int i, const char *by) {
+    volatile float *px = (volatile float *)(uintptr_t)(g_side[i].piece + 0x30);
+    float now = *px;
+    if (now != g_side[i].x) {
+        g_side[i].moved = 0;  // (the game's own position: from it)
+        static int log_ui = -1;  // (test) LARECOMP_LOG_UI=1: how often the game sets a side piece's position
+        if (log_ui < 0) log_ui = getenv("LARECOMP_LOG_UI") != NULL;
+        if (log_ui && (g_side[i].rewrites++ % 600) < 2)
+            LOG("[ui] %s (%llx) set by the game: x %.1f (%u times; %s)\n", g_side[i].name,
+                (unsigned long long)g_side[i].piece, (double)now, g_side[i].rewrites, by);
     }
+    float base = now - g_side[i].moved;
+    float want = rt_hud_x(base + 0.5f) - 0.5f - base;  // (0 as made: counted as the right side's)
+    *px = base + want;
+    g_side[i].moved = want, g_side[i].x = base + want;
+}
+
+// Each frame (game_pace_present): the side pieces, for the ones the game placed once (and then left)
+static void ui_side_pieces_frame(void) {
+    for (int i = 0; i < g_n_side; i++) side_piece_place(i, "seen at present");
+}
+
+// The field's button guide (Help / Menu / Ask Olivia), placed by the coin piece each frame (tools/patches.py: model the
+// "Txt_KeyDisplay" model, its place at +0x3c0 just set to x 0; its rows drawn from x -1000): to the window's left side
+// as the HUD's pieces (rt_hud_x), noted at its rows' height (y -217 .. -427) for exec.c
+void rt_hud_guide_placed(uint64_t model) {
+    volatile float *own = (volatile float *)(uintptr_t)(model + 0x3c0);
+    g_hud_y0 = -430, g_hud_y1 = -210, g_hud_field = true;
+    own[0] += rt_hud_x(-960) + 960;
+    g_hud_y0 = g_hud_y1 = NAN, g_hud_field = false;
+}
+
+// The field HUD's models at the 16:9 screen's sides that no code of its own places each frame (rt_ui_bind_placed:
+// by their model's name) go to the window's sides as the HUD's pieces do (rt_hud_x): the area's name ("Txt_Location",
+// bottom right, laid out from x 0). y: about where its text is, so exec.c doesn't take it for 2D parked out of view.
+static const struct { const char *name; float side, y0, y1; } g_side_binds[] = {
+    {"Txt_Location", 1, -430, -350},  // (one line of text at y -360 .. -420)
+};
+
+// (a side model's own place, +0x3c0, that its matrix for drawing is made from - rt_ui_bind_placed's matrix isn't the
+// one drawn: from the next frame on. The shift it was given is kept, so a place the game doesn't set again each frame
+// isn't moved twice; one the game set anew is moved from there. y: where its text is, for exec.c.)
+static void bind_side_place(const char *name, uint64_t model, float side, float y0, float y1) {
+    static struct { uint64_t model; float moved, x; } placed[32];
+    static int nplaced, reuse;
+    int j = 0;
+    while (j < nplaced && placed[j].model != model) j++;
+    if (j == nplaced) {
+        j = nplaced < 32 ? nplaced++ : reuse++ % 32;  // (models made anew after many: the oldest place)
+        placed[j] = (typeof(placed[0])){model, 0, NAN};
+    }
+    volatile float *own = (volatile float *)(uintptr_t)(model + 0x3c0);
+    float now = own[0];
+    if (now != placed[j].x) placed[j].moved = 0;
+    float base = now - placed[j].moved, anchor = base != 0 ? base : side * 960;
+    g_hud_y0 = y0, g_hud_y1 = y1, g_hud_field = true;
+    float shift = rt_hud_x(anchor) - anchor;
+    g_hud_y0 = g_hud_y1 = NAN, g_hud_field = false;
+    own[0] = base + shift;
+    placed[j].moved = shift, placed[j].x = base + shift;
+    static int log_ui = -1, n;
+    if (log_ui < 0) log_ui = getenv("LARECOMP_LOG_UI") != NULL;
+    if (log_ui && n++ % 300 < 4)
+        LOG("[ui] bind %s placed: x %.1f -> %.1f (widened %.3f, frame %u, call %d)\n", name, (double)base,
+            (double)own[0], game_ui_widened(), *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a000), n);
+}
+
+// A field HUD model's matrix has just been made by its binding (tools/patches.py: 0x700044b5b0, each frame; bind the
+// binding - its model's name at +0x18 -, model the model, xf its transform: the matrix at +0x40, translation at
+// +0x70, in UI units): the side models (g_side_binds) to the window's sides. (test) LARECOMP_LOG_BINDS=1 logs each
+// binding: its class, model, where the model lands; LARECOMP_WATCH_BIND=name@x: who touches that model's place;
+// LARECOMP_BIND_LEFT=a,b: more bindings' names, as left-hand models.
+void rt_ui_bind_placed(uint64_t bind, uint64_t model, uint64_t xf) {
+    static const char *w, *more;
+    static int env = -1;
+    if (env < 0) w = getenv("LARECOMP_WATCH_BIND"), more = getenv("LARECOMP_BIND_LEFT"), env = 1;
+    uint64_t name = *(const volatile uint64_t *)(uintptr_t)(bind + 0x18);
+    if (name >= MAIN_BASE && name < MAIN_BASE + 0x2000000) {
+        const char *n = (const char *)(uintptr_t)name;
+        bool done = false;
+        for (unsigned i = 0; i < sizeof g_side_binds / sizeof g_side_binds[0] && !done; i++) {
+            if (strcmp(n, g_side_binds[i].name)) continue;
+            bind_side_place(n, model, g_side_binds[i].side, g_side_binds[i].y0, g_side_binds[i].y1);
+            done = true;
+        }
+        extern uint64_t g_watch_lo;
+        if (w && !g_watch_lo) {
+            const char *at = strchr(w, '@');
+            float wx = at ? strtof(at + 1, NULL) : 0, x = ((volatile float *)(uintptr_t)(model + 0x3c0))[0];
+            if (at && (size_t)(at - w) == strlen(n) && !strncmp(w, n, (size_t)(at - w)) && fabsf(x - wx) < 1) {
+                extern uint64_t g_watch_hi;
+                extern void watch_arm(void);
+                g_watch_lo = model + 0x3c0, g_watch_hi = model + 0x3d0;
+                LOG("[ui] watching %s's place %llx\n", n, (unsigned long long)g_watch_lo);
+                watch_arm();
+            }
+        }
+        for (const char *p = more; p && *p && !done;) {
+            size_t l = strcspn(p, ",");
+            if (l == strlen(n) && !strncmp(p, n, l)) bind_side_place(n, model, -1, -430, -210), done = true;
+            p += l + (p[l] == ',');
+        }
+    }
+    static int log = -1;
+    if (log < 0) log = getenv("LARECOMP_LOG_BINDS") != NULL;
+    if (!log) return;
+    static struct { uint64_t bind; float x, y; int n; } seen[512];
+    static int nseen;
+    const volatile float *t = (const volatile float *)(uintptr_t)(xf + 0x70);
+    const volatile float *own = (const volatile float *)(uintptr_t)(model + 0x3c0);
+    float x = t[0], y = t[1];
+    int i = 0;
+    while (i < nseen && seen[i].bind != bind) i++;
+    if (i == nseen) {
+        if (nseen == 512) return;
+        seen[nseen++] = (typeof(seen[0])){bind, NAN, NAN, 0};
+    }
+    if (fabsf(x - seen[i].x) < 1 && fabsf(y - seen[i].y) < 1) return;
+    seen[i].x = x, seen[i].y = y;
+    if (seen[i].n++ < 4) {
+        const volatile uint64_t *b = (const volatile uint64_t *)(uintptr_t)bind;
+        LOG("[ui] bind %llx (vt %llx; %llx %llx %llx) model %llx (vt %llx) own (%.1f, %.1f) at (%.1f, %.1f), frame %u\n",
+            (unsigned long long)bind, (unsigned long long)b[0], (unsigned long long)b[1], (unsigned long long)b[2],
+            (unsigned long long)b[3], (unsigned long long)model,
+            (unsigned long long)*(const volatile uint64_t *)(uintptr_t)model, (double)own[0], (double)own[1],
+            (double)x, (double)y, *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a000));
+    }
+}
+
+// A widget has just placed piece (tools/patches.py UI_PIECE_PLACE_STORES: each frame, the Ring Moves panel's): a side
+// piece goes to the side before it's drawn
+void rt_ui_piece_placed(uint64_t piece) {
+    for (int i = 0; i < g_n_side; i++)
+        if (g_side[i].piece == piece) side_piece_place(i, "placed by its widget");
 }
 
 // A 2D draw from x0 to x1 (UI units) is at a HUD piece rt_hud_pos put out past the 16:9 screen's side - exec.c leaves
 // it, not 2D parked out of view: a left-hand piece's text and icons are from a little left of its place to 450 right
 // of it, a right-hand piece's the other way round
 // (and within 150 up or down of it, when its y is known)
+// Or within reach of a point the UI was just placed over by projecting it (rt_proj_out_entered: a speech balloon over
+// someone near the window's side, past the 16:9 screen's).
+static struct { float x, y; uint64_t frame; } g_proj_put[16];
+static _Atomic unsigned g_proj_next;
 bool game_hud_near(float x0, float x1, float y0, float y1) {
+    extern uint64_t renderer_present_count(void);
+    uint64_t now = renderer_present_count();
+    for (int i = 0; i < 16; i++)
+        if (g_proj_put[i].frame + 3 >= now && x1 >= g_proj_put[i].x - 500 && x0 <= g_proj_put[i].x + 500 &&
+            y1 >= g_proj_put[i].y - 450 && y0 <= g_proj_put[i].y + 450)
+            return true;
+    bool game_ui_menu(void);
+    bool menu = game_ui_menu();
     for (int i = 0; i < 16; i++) {
-        float p = g_hud_put[i].x, py = g_hud_put[i].y;
-        if (!isnan(py) && (y1 < py - 150 || y0 > py + 150)) continue;
+        float p = g_hud_put[i].x, py0 = g_hud_put[i].y0, py1 = g_hud_put[i].y1;
+        if (!isnan(py0) && (y1 < py0 || y0 > py1)) continue;
+        if (menu && g_hud_put[i].field) continue;  // (the field's guide and area name: not over a menu)
         if (p < 0 && x1 >= p - 100 && x0 <= p + 450) return true;
         if (p > 0 && x0 <= p + 100 && x1 >= p - 450) return true;
     }
+    return false;
+}
+
+// The HUD pieces' rooms (HP, coins, the confetti bag, put out to the window's left side by rt_hud_pos: from 60 left of
+// a piece's place to 400 right, its draws' heights) holding a 2D draw from x0 to x1, y0 to y1: their places, x and y
+// (rt_hud_pos notes y0 230 under its place).
+static int hud_rooms(float x0, float x1, float y0, float y1, float px[16], float py[16]) {
+    int n = 0;
+    for (int i = 0; i < 16; i++) {
+        float p = g_hud_put[i].x, py0 = g_hud_put[i].y0, py1 = g_hud_put[i].y1;
+        if (g_hud_put[i].field || isnan(py0) || y0 < py0 - 20 || y1 > py1 + 20) continue;
+        if (p < 0 && x0 >= p - 60 && x1 <= p + 400) px[n] = p, py[n] = py0 + 230, n++;  // (the left side's alone: a
+    }                                                                                // menu shows no timer)
+    return n;
+}
+
+// Where the HUD pieces' parts are drawn from their piece's place (a part's matrix translation, tx / ty, less the
+// place): noted in play (exec.c, each 2D draw in a HUD piece's room), then a menu's draw is the HUD's when it sits so.
+// A part keeps its spot on its piece whatever layout the piece is put by (the field's, a menu's).
+static struct { float dx, dy; } g_hud_parts[128];
+static int g_n_hud_parts;
+void game_hud_learn(float x0, float x1, float y0, float y1, float tx, float ty) {
+    bool game_ui_menu(void);
+    if (game_ui_menu()) return;
+    float px[16], py[16];
+    int n = hud_rooms(x0, x1, y0, y1, px, py);
+    for (int r = 0; r < n; r++) {
+        float dx = tx - px[r], dy = ty - py[r];
+        bool seen = false;
+        for (int j = 0; j < g_n_hud_parts && !seen; j++)
+            seen = fabsf(g_hud_parts[j].dx - dx) < 1 && fabsf(g_hud_parts[j].dy - dy) < 1;
+        if (seen || g_n_hud_parts == 128) continue;
+        g_hud_parts[g_n_hud_parts].dx = dx, g_hud_parts[g_n_hud_parts].dy = dy, g_n_hud_parts++;
+        static int log_ui = -1;
+        if (log_ui < 0) log_ui = getenv("LARECOMP_LOG_UI") != NULL;
+        if (log_ui) LOG("[ui] HUD part at %.1f, %.1f from its piece's place (%d known)\n", dx, dy, g_n_hud_parts);
+    }
+}
+
+// A menu's 2D draw from x0 to x1, y0 to y1, at tx / ty, is a HUD piece's part (HP, coins, the confetti bag: exec.c
+// draws it where the HUD was put out, past the 16:9 middle the menu keeps to): in its room and where a part of it sits
+// (game_hud_learn) - not merely in the room: the menu's neighboring pages, a screen's width (1920) to each side, lie
+// over the HUD's places (at 21:9 the map page's column of percentages over the confetti bag).
+bool game_hud_holds(float x0, float x1, float y0, float y1, float tx, float ty) {
+    static int log = -1;  // (test) LARECOMP_LOG_HOLDS=1: the places noted, with the first draws asked about
+    if (log < 0) log = getenv("LARECOMP_LOG_HOLDS") ? 200 : 0;
+    if (log > 0) {
+        log--;
+        LOG("[ui] holds? x %.1f .. %.1f, y %.1f .. %.1f\n", x0, x1, y0, y1);
+        if (log % 50 == 0)
+            for (int i = 0; i < 16; i++)
+                LOG("[ui]   put %d: x %.1f, y %.1f .. %.1f%s\n", i, g_hud_put[i].x, g_hud_put[i].y0, g_hud_put[i].y1,
+                    g_hud_put[i].field ? " (field)" : "");
+    }
+    float px[16], py[16];
+    int n = hud_rooms(x0, x1, y0, y1, px, py);
+    for (int r = 0; r < n; r++)
+        for (int j = 0; j < g_n_hud_parts; j++)
+            if (fabsf(g_hud_parts[j].dx - (tx - px[r])) < 1.5f && fabsf(g_hud_parts[j].dy - (ty - py[r])) < 1.5f)
+                return true;
     return false;
 }
 
@@ -515,18 +792,37 @@ void rt_hud_pos(uint64_t pos) {
         LOG("[ui] watching HUD piece position %llx\n", (unsigned long long)pos);
         watch_arm();
     }
-    g_hud_y = p[1];
+    g_hud_y0 = p[1] - 230, g_hud_y1 = p[1] + 100;  // (its draws around its place: the bag 156 under it to 71 over)
     p[0] = rt_hud_x(p[0]);
-    g_hud_y = NAN;
+    g_hud_y0 = g_hud_y1 = NAN;
 }
 
-// 2D past the 16:9 screen's sides is out of view as the game means it (exec.c): in the field - not in battles, where
-// its pieces at the side are moved there (ui_side_pieces_frame), nor in menus (kept to the 16:9 middle)
-bool game_ui_hide_parked(void) { return (*(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8) & 0x48) == 0; }
+// Which sides 2D past the 16:9 screen's sides is out of view at, as the game means it (exec.c; 1 left, 2 right): both in
+// the field; in battles the left only - its right-hand pieces are moved out there (ui_side_pieces_frame), its left
+// side holds just the HUD's (HP, coins: noted where they're put, game_hud_near) and pieces the game parks there (the
+// action list's spare rows, past -1100); none in menus (exec.c keeps them to the 16:9 middle, but for the HUD's).
+int game_ui_hide_parked(void) {
+    uint32_t bits = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8);
+    return bits & 8 ? 0 : bits & 0x40 ? 1 : 3;
+}
 
 // A menu is up (the pause menu: the game's pause flags, [main + 0x184a0d8], have bit 3 - 0x9 with the menu, 0x5 in
-// talks and events, 0x41 in battles, 0 in play): exec.c keeps its 2D to the 16:9 middle, the HUD stays in place.
+// talks and events, 0x41 in battles, 0 in play): exec.c keeps its 2D to the 16:9 middle, but for its bands and
+// checkered backdrop (repeated to the sides) and its L / R buttons (out to the window's sides); the HUD stays at the
+// window's sides, where it is in play.
 bool game_ui_menu(void) { return (*(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8) & 8) != 0; }
+
+// How far rt_hud_x moves a right-hand piece out (UI units; a left-hand one as far the other way): exec.c moves the
+// menus' pieces at the 16:9 screen's sides (the pause menu's L / R buttons) as far.
+float game_hud_shift(void) {
+    double k = game_ui_widened();
+    int place = g_settings.hud;
+    const char *e = getenv("LARECOMP_HUD");  // (test, as rt_hud_x)
+    if (e) place = !strcmp(e, "middle") ? HUD_MIDDLE : !strcmp(e, "21:9") ? HUD_21_9 : HUD_EDGES;
+    if (place == HUD_MIDDLE || !(k > 1.0)) return 0;
+    if (place == HUD_21_9 && k > (21.0 / 9.0) / (16.0 / 9.0)) k = (21.0 / 9.0) / (16.0 / 9.0);
+    return (float)(960.0 * (k - 1.0));
+}
 
 // The widening the game's UI was last drawn with (1: none, or not yet)
 double game_ui_widened(void) {
@@ -537,14 +833,20 @@ double game_ui_widened(void) {
 }
 
 // The game's world-to-screen projection, as it stores its result (tools/patches.py; the point's x and y on the
-// screen, -1..1, through the camera's view and projection): for the UI that places things over characters - speech
-// bubbles' tails, prompts - x goes into the middle 16:9's terms when the camera's projection is widened
-// (rt_cam_aspect): the UI is boxed into that middle (exec.c ui_boxed), so a bubble over someone out to the side was
-// pulled in toward the middle by the widening (1.33 at 21:9, 2 at 32:9); with this it's over them, past the box if
-// need be. Only the callers below (return addresses, less 0x7000000000; sorted) - the game's others (game logic: what
-// is on screen) keep the wider picture's values. (test) LARECOMP_LOG_PROJ=1 logs each caller the first times it
-// projects (with the frame), LARECOMP_PROJ_UI=<hex,hex,...> takes those return addresses instead of the list.
-static const uint32_t proj_ui_callers[] = {0};
+// screen, -1..1, through the camera's view and projection): for the UI that places things over characters, x is
+// widened as the camera's projection was (rt_cam_aspect). The UI places them at x times 960, the 16:9 screen's half
+// width - in the UI drawn wide (rt_ortho_x: the window's half width is 960 times the widening) that pulled a balloon over
+// someone out to the side in toward the middle by the widening (1.33 at 21:9, 2 at 32:9), and a battle comment laid
+// along the stands (two points) came out steeper than they are; with this it's over them. Only the callers below
+// (return addresses, less 0x7000000000; sorted; found with LARECOMP_LOG_PROJ and private/tools/owner.py): the field's
+// speech balloons (ui::hud::Balloon's update, 0x700043ee40) and the battle's comments from the stands
+// (wld::btl::ui::Message, 0x70006cbba0: a point and the direction it's laid along). The game's others keep the wider
+// picture's values: game logic (what is on screen, the camera), sound panning (snd::ProxySnd), the fades' circle (drawn
+// through their own 16:9 camera, stretched across the window: its -1..1 is the window's), and those not seen to place
+// anything yet - message windows (msg::Message, 0x2b34c4: their tail stayed put either way), bells (ui::hud::Bell,
+// 0x941e18). (test) LARECOMP_LOG_PROJ=1 logs each caller the first times it projects (with
+// the frame), LARECOMP_PROJ_UI=<hex,hex,...> takes those return addresses instead of the list.
+static const uint32_t proj_ui_callers[] = {0x43eedc, 0x6cce84, 0x6cd5e0};
 static _Thread_local uint64_t g_proj_cam;  // (the camera of the projection running)
 
 static bool proj_ui_caller(uint32_t lr) {
@@ -624,8 +926,11 @@ void rt_proj_out_entered(uint64_t ret, uint64_t out_addr) {
     double k = g_cam_k;
     if (k == 1.0 || !proj_ui_caller(lr)) return;
     uint64_t params = cam ? *(uint64_t *)(uintptr_t)(cam + 0x200) : 0;  // (the camera's: near, far, field of view, aspect)
-    if (!params || *(uint32_t *)(uintptr_t)(params + 0x20) != 0x3FE38E39u) return;  // (not a widened camera)
+    if (!params || !is_16_9(*(uint32_t *)(uintptr_t)(params + 0x20))) return;  // (not a widened camera)
     out[0] = (float)(out[0] * k);
+    extern uint64_t renderer_present_count(void);  // (where: game_hud_near)
+    unsigned j = g_proj_next++ % 16;
+    g_proj_put[j].x = out[0] * 960, g_proj_put[j].y = out[1] * 540, g_proj_put[j].frame = renderer_present_count();
 }
 
 // Reboot: the UI cameras are made again

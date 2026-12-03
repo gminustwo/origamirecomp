@@ -346,7 +346,8 @@ PLAIN(nvnCommandBufferSetPointSize, CMD_SET_POINT_SIZE)
 PLAIN(nvnCommandBufferSetSampleMask, CMD_SET_SAMPLE_MASK)
 PLAIN(nvnCommandBufferSetRenderEnable, CMD_SET_RENDER_ENABLE)
 NVN(nvnCommandBufferSetRenderEnableConditional) { (void)c; }
-NVN(nvnCommandBufferSetDepthClamp) { (void)c; }
+// (depth clamping: the renderer's pipelines, exec.c - after OrigamiKingRecomp, MIT - WenVil, commit 3ea012d)
+PLAIN(nvnCommandBufferSetDepthClamp, CMD_SET_DEPTH_CLAMP)
 // Draws with only side effects: Metroid Prime Remastered builds its volumetric fog volume and exposure data with
 // vertex shaders that store to images, rasterizer off. Ignored, those draws painted over the bound target.
 PLAIN(nvnCommandBufferSetRasterizerDiscard, CMD_SET_RASTERIZER_DISCARD)

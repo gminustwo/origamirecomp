@@ -422,13 +422,13 @@ static void builder_layout(uint64_t b, TexLayout *t) {
     if (!t->layers) t->layers = 1;
     t->levels = G(uint32_t, b, 0x1C) ? G(uint32_t, b, 0x1C) : 1;
     tegra_layout_init(t);
-    // Packaged textures (BNTX) were swizzled offline with their own block height, which can differ
-    // from the driver default: NVNpackagedTextureLayout's low word is log2(GOBs per block).
+    // Packaged textures (BNTX) were swizzled offline with their own block height and depth, which can differ
+    // from the driver default: NVNpackagedTextureLayout's first byte (tegra_layout_apply_packaged).
     // (A layout of 0 means 1 GOB: the HUD's 36x36 BC7 button glyphs. Taken as "none", they got the default 2 GOBs
     // and showed as fragments.)
     uint64_t pl = G(uint64_t, b, 0x50);
     bool packaged = G(uint32_t, b, 0x5C) != 0;
-    if (packaged && (uint32_t)pl <= 5) t->block_height_log2 = (uint32_t)pl;
+    if (packaged) tegra_layout_apply_packaged(t, pl);
     if (packaged && getenv("LARECOMP_LOG_PACKAGED")) {
         static int n;
         if (n++ < 4000) LOG("[nvn] packaged layout %016llx fmt %#x %ux%u lv %u -> default bh %u\n", pl, G(uint32_t, b, 0x20), t->width, t->height, t->levels, t->block_height_log2);
