@@ -1222,6 +1222,8 @@ static float pass_sx = 1, pass_sy = 1;
 static float vp_sx = 1, vp_sy = 1, vp_ox = 0, vp_oy = 0;
 static bool vp_edge;  // this draw is boxed with the ultrawide edge stretch (draw_): its scissor reaches the window's edges
 static bool vp_menu_clip;  // this draw is a menu's, kept to the 16:9 middle (draw_ menu_clip)
+static int vp_menu_side;  // with vp_menu_clip: -1 / 1 the window's left / right of that middle instead (menu_band)
+static bool vp_wide_ui;   // this draw is the game's 2D drawn wide (runtime/hle/game.c rt_ortho_x): scissor_rect
 static bool vp_boxed;  // this draw is boxed (ui_boxed): a scissor over the game's whole screen reaches the window's
                        // edges - TTYD's prompts and speech bubbles over characters out at the sides of a
                        // wider picture are drawn past the 16:9 box (runtime/hle/game.c rt_proj_out)
@@ -1414,7 +1416,7 @@ static void begin_pass(void) {
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
     oq_begin_segment();
-    vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
+    vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0; vp_wide_ui = false;
     stat_passes++;
 }
 
@@ -1435,6 +1437,16 @@ static VkRect2D scissor_rect(void) {
     if (vp_sx != 1 || vp_sy != 1 || vp_ox != 0 || vp_oy != 0) {
         double x0 = floor(x * (double)vp_sx + vp_ox), y0 = floor(y * (double)vp_sy + vp_oy);
         double x1 = ceil(((double)x + sw) * vp_sx + vp_ox), y1 = ceil(((double)y + sh) * vp_sy + vp_oy);
+        // The game's 2D drawn wide: a scissor it set around part of it (the pause menu's notification ticker, its
+        // lists) is in its 16:9 screen's terms, while what it cuts is drawn about the window's middle at the 16:9 scale
+        // - so is the scissor (stretched across the window like the whole screen's, the ticker's text ran out past its
+        // box on both sides). A scissor over the game's whole width stays the whole window's.
+        double tw = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->width : 0;
+        if (vp_wide_ui && tw && (x > 0 || x + sw < tw)) {
+            extern double game_ui_widened(void);
+            double s = vp_sx / game_ui_widened(), c = tw * vp_sx * 0.5 + vp_ox;
+            x0 = floor((x - tw * 0.5) * s + c), x1 = ceil((x + sw - tw * 0.5) * s + c);
+        }
         bool right = st.rt.ncolor && st.rt.color[0] && (uint32_t)x + (uint32_t)sw >= st.rt.color[0]->width;
         bool whole = vp_boxed && x <= 0 && right;  // (a boxed draw with the game's whole screen as its scissor)
         if ((vp_edge || whole) && x <= 0) x0 = 0;  // (the edge stretch draws past the box's sides)
@@ -1445,10 +1457,12 @@ static VkRect2D scissor_rect(void) {
         if (y1 > 1e9) y1 = 1e9;
         x = (int)x0; y = (int)y0; sw = (int)(x1 - x0); sh = (int)(y1 - y0);
     }
-    if (vp_menu_clip && st.rt.ncolor && st.rt.color[0]) {  // (the 16:9 middle of the window)
+    if (vp_menu_clip && st.rt.ncolor && st.rt.color[0]) {  // (the 16:9 middle of the window, or a side of it)
         int bw = (int)lroundf(st.rt.color[0]->width * fminf(pass_sx, pass_sy)), bx0 = (w - bw) / 2;
-        int x1 = x + sw < bx0 + bw ? x + sw : bx0 + bw;
-        if (x < bx0) x = bx0;
+        int lo = vp_menu_side < 0 ? 0 : vp_menu_side > 0 ? bx0 + bw : bx0;
+        int hi = vp_menu_side < 0 ? bx0 : vp_menu_side > 0 ? w : bx0 + bw;
+        int x1 = x + sw < hi ? x + sw : hi;
+        if (x < lo) x = lo;
         sw = x1 - x;
     }
     if (x < 0) { sw += x; x = 0; }
@@ -1778,7 +1792,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
             (void *)st.rt.depth, st.scissor[0][0], st.scissor[0][1], st.scissor[0][2], st.scissor[0][3]);
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
-    vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
+    vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0; vp_wide_ui = false;
     VkRect2D rect = scissor_rect();
     if (!rect.extent.width || !rect.extent.height) return;
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
@@ -5866,16 +5880,28 @@ static void draw_(CmdRec *r, bool indexed) {
     bool boxed = ui_boxed(pr, r, indexed), edge = false;
     // A menu over the game's UI drawn wide (Origami King: runtime/hle/game.c game_ui_menu - the pause menu): laid
     // out for the 16:9 screen, with pieces waiting just past its sides and backdrops only as wide as it. Its
-    // backdrops (quads over the whole 16:9 screen) stretch to the window's sides (menu_k), the rest stays in the
-    // 16:9 middle (menu_clip) - as the menu looks on a 16:9 screen, backdrop and all.
+    // backdrop pictures (quads over the whole 16:9 screen: the blurred scene) stretch to the window's sides (menu_k);
+    // its bands and checkered backdrop are repeated to the sides (menu_band), its L / R buttons on the 16:9 screen's
+    // sides move out to the window's (menu_dx), the HUD's pieces (HP, coins, the confetti bag: at the window's sides
+    // as in play) are drawn there; the rest stays in the 16:9 middle (menu_clip), its other pages waiting past those
+    // sides out of view as on a 16:9 screen.
     float menu_k = 1;
     bool menu_clip = false;
     if (!boxed && g_ui_kind) {
         extern bool game_ui_menu(void);
         extern double game_ui_widened(void);
-        if (game_ui_widened() > 1.0 && game_ui_menu()) {
-            if (g_ui_kind == 1) menu_k = (float)game_ui_widened();
-            else menu_clip = true;
+        // (and outside menus too: a quad over the whole 16:9 screen is a fade, a flash or a plain backdrop - the
+        // title's white fading out to the castle covered the 16:9 middle alone, the scene bright beside it)
+        if (game_ui_widened() > 1.0 && g_ui_kind == 1) menu_k = (float)game_ui_widened();
+        else if (game_ui_widened() > 1.0 && game_ui_menu()) menu_clip = true;
+        else if (game_ui_widened() > 1.0 && g_ui_kind == 2 && r->x[2] == 24) {
+            // (a 2D model over the whole 16:9 screen, four quads - the title's white backdrop, the vignettes at the
+            // screen's edges (low HP): stretched across the window as well; in a menu it's the checkered backdrop,
+            // repeated to the sides instead: menu_band)
+            float fx0, fx1, fy0, fy1;
+            if (ui_extent(pr, r, indexed, &fx0, &fx1, &fy0, &fy1) && fabsf(fx0 + 960) < 2 && fabsf(fx1 - 960) < 2 &&
+                fabsf(fy0 + 540) < 2 && fabsf(fy1 - 540) < 2)
+                menu_k = (float)game_ui_widened();
         }
     }
     // A movie's frame made into a picture (shows_movie) in a widened target: in its 16:9 middle, not stretched across
@@ -5936,19 +5962,84 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     vp_edge = edge;
     vp_boxed = boxed && !edge;
-    vp_menu_clip = menu_clip;
-    // In the field with the game's UI drawn wide: 2D it keeps just past the 16:9 screen's sides (pieces waiting to
-    // slide in, the battery gauge it parks there when docked - out of view on a 16:9 screen) stays out of view in the
-    // wider window. Not the HUD pieces runtime/hle/game.c moved out to the window's sides itself (game_hud_near).
+    // A menu's bands across the top and bottom of the 16:9 screen, exactly its width (the pause menu's yellow bars and
+    // the shadows under them), and its checkered backdrop (one model over the whole 16:9 screen, 24 vertices, squares
+    // of 192 units - ten to a screen's width): drawn again a screen's width (1920 units) to each side, cut to the
+    // window's sides - the bars and the checks reach the window's edges, continued, not stretched. Not other pictures
+    // over the whole screen: they would repeat.
+    // A menu's pieces placed on the 16:9 screen's left or right edge (the pause menu's L / R buttons: circles centered
+    // there, x +-960.68, half of each past the edge, and their letters; at most 400 units across): out to the window's
+    // edge as the HUD goes (menu_dx, pixels; runtime/hle/game.c game_hud_shift), half past it as on a 16:9 screen.
+    // Those and the HUD's own pieces (game_hud_holds) are drawn without the 16:9 middle's clip (menu_free).
+    bool menu_band = false, menu_free = false;
+    float menu_dx = 0;
+    if (menu_clip) {
+        float bx0, bx1, by0, by1;
+        if (ui_extent(pr, r, indexed, &bx0, &bx1, &by0, &by1)) {
+            bool full_w = fabsf(bx0 + 960) < 2 && fabsf(bx1 - 960) < 2;
+            menu_band = full_w && (((by1 >= 530 && by0 >= 300) || (by0 <= -530 && by1 <= -300)) ||
+                                   (fabsf(by0 + 540) < 2 && fabsf(by1 - 540) < 2 && r->x[2] == 24));
+            if (menu_band && g_debug_frame)
+                LOG("[draw]   wide: a menu's band or backdrop (y %.0f .. %.0f): again at the sides\n", by0, by1);
+            const float *m = (const float *)(uintptr_t)st.ubuf[0][7].addr;  // (ui_extent's matrix: row 0's x at [3])
+            extern bool game_hud_holds(float x0, float x1, float y0, float y1, float tx, float ty);
+            bool hud = game_hud_holds(bx0, bx1, by0, by1, m[3], m[7]);
+            int side = !hud && bx1 - bx0 <= 400 && by1 - by0 <= 400 && fabsf(fabsf(m[3]) - 961.7f) < 2.0f ?
+                       (m[3] < 0 ? -1 : 1) : 0;
+            menu_free = hud || side;
+            if (side) {
+                extern float game_hud_shift(void);
+                extern double game_ui_widened(void);
+                menu_dx = side * game_hud_shift() * st.viewport[0][2] * pass_sx / (float)(1920.0 * game_ui_widened());
+                if (g_debug_frame) LOG("[draw]   wide: a menu's piece at the 16:9 %s edge: moved %.0f px\n",
+                                       side < 0 ? "left" : "right", menu_dx);
+            }
+        }
+    }
+    vp_menu_clip = menu_clip && !menu_free;  // (a menu's 2D in the 16:9 middle, but for menu_free)
+    {
+        extern double game_ui_widened(void);
+        vp_wide_ui = !boxed && g_ui_kind == 2 && menu_k == 1 && game_ui_widened() > 1.0;
+    }
+    // With the game's UI drawn wide: 2D it keeps just past the 16:9 screen's sides (pieces waiting to slide in, the
+    // battery gauge it parks there when docked, the battle's spare list rows - out of view on a 16:9 screen) stays out
+    // of view in the wider window (the field's both sides, a battle's left: game_ui_hide_parked). Not the HUD pieces
+    // runtime/hle/game.c moved out to the window's sides itself (game_hud_near).
     if (!boxed && g_ui_kind == 2 && !menu_clip) {
         extern double game_ui_widened(void);
         extern bool game_hud_near(float x0, float x1, float y0, float y1);
-        extern bool game_ui_hide_parked(void);
+        extern int game_ui_hide_parked(void);
+        extern void game_hud_learn(float x0, float x1, float y0, float y1, float tx, float ty);
         float ux0, ux1, uy0, uy1;
-        if (game_ui_widened() > 1.0 && game_ui_hide_parked() && ui_extent(pr, r, indexed, &ux0, &ux1, &uy0, &uy1) &&
-            (ux0 >= 962 || ux1 <= -962) && !game_hud_near(ux0, ux1, uy0, uy1)) {
+        int sides = game_ui_widened() > 1.0 ? game_ui_hide_parked() : 0;
+        bool ext = game_ui_widened() > 1.0 && ui_extent(pr, r, indexed, &ux0, &ux1, &uy0, &uy1);
+        if (ext && ux0 < -962) {  // (the HUD's parts out at the left, where they sit on their pieces: menus)
+            const float *m = (const float *)(uintptr_t)st.ubuf[0][7].addr;
+            game_hud_learn(ux0, ux1, uy0, uy1, m[3], m[7]);
+        }
+        if (sides && ext && (((sides & 2) && ux0 >= 962) || ((sides & 1) && ux1 <= -962)) &&
+            !game_hud_near(ux0, ux1, uy0, uy1)) {
             if (g_debug_frame) LOG("[draw]   wide: past the 16:9 screen's side (x %.0f .. %.0f): not drawn\n", ux0, ux1);
             return;
+        }
+    }
+    {   // (test) LARECOMP_LOG_UIDRAW=x0,x1,y0,y1: 2D draws within that box (UI units) - their extent and matrix (the
+        // first 60); LARECOMP_LOG_UIDRAW=frame: every 2D draw of the debug frame (LARECOMP_DEBUG_FRAME)
+        static int on = -1, left = 60;
+        static float b[4];
+        if (on < 0) {
+            const char *e = getenv("LARECOMP_LOG_UIDRAW");
+            on = !e ? 0 : !strcmp(e, "frame") ? 2 : sscanf(e, "%f,%f,%f,%f", &b[0], &b[1], &b[2], &b[3]) == 4;
+        }
+        float ux0, ux1, uy0, uy1;
+        if (on && (on == 2 ? g_debug_frame && g_ui_kind != 0 : left > 0 && g_ui_kind == 2) &&
+            ui_extent(pr, r, indexed, &ux0, &ux1, &uy0, &uy1) &&
+            (on == 2 || (ux0 >= b[0] && ux1 <= b[1] && uy0 >= b[2] && uy1 <= b[3]))) {
+            const float *m = (const float *)(uintptr_t)st.ubuf[0][7].addr;
+            left -= on == 1;
+            LOG("[uidraw] x %.1f .. %.1f, y %.1f .. %.1f; m %.3f %.3f %.3f %.3f / %.3f %.3f %.3f %.3f; kind %d%s, %u verts\n",
+                ux0, ux1, uy0, uy1, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], g_ui_kind,
+                menu_clip ? ", menu clip" : "", (unsigned)r->x[2]);
         }
     }
 
@@ -6175,6 +6266,7 @@ static void draw_(CmdRec *r, bool indexed) {
         vp_sx = pass_sx * menu_k;
         vp_ox = (pw - st.rt.color[0]->width * vp_sx) * 0.5f;
     }
+    vp_ox += menu_dx;  // (a menu's piece at the 16:9 screen's side: out to the window's)
     if (boxed) {  // (ui_boxed, after begin_pass)
         int pw, ph;
         pass_size(&pw, &ph);
@@ -6369,6 +6461,25 @@ static void draw_(CmdRec *r, bool indexed) {
         free(hud_split.inst_side);
     } else if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
     else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
+    if (menu_band) {  // (again a screen's width - 1920 units of the widened UI - to each side, in the sides only)
+        extern double game_ui_widened(void);
+        float ox = vp_ox, step = vp[2] * vp_sx / (float)game_ui_widened();
+        vp_menu_clip = true;
+        for (int side = -1; side <= 1; side += 2) {
+            vp_ox = ox + side * step;
+            vp_menu_side = side;
+            set_viewport(vp[0] * vp_sx + vp_ox, vp[1] * vp_sy + vp_oy, vp[2] * vp_sx, vp[3] * vp_sy, zn, zf);
+            apply_scissor();
+            if (pr->fi->uses_rscale) {
+                float prs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
+                VkDescriptorSet ps = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, prs0, 0, 0, 0, fii);
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 1, 1, &ps, 0, NULL);
+            }
+            if (!use_index) vkCmdDraw(cb, count, inst, first, base_inst);
+            else vkCmdDrawIndexed(cb, icount, inst, 0, base_vertex, base_inst);
+        }
+        vp_ox = ox, vp_menu_side = 0, vp_menu_clip = false;
+    }
     stat_draws++;
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {

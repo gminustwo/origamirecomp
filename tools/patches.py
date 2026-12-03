@@ -108,6 +108,44 @@ for _a in HUD_POS_STORES:
 PATCHES[0x700046c820] = lambda gen, a: ('{ extern void rt_ui_piece_made(uint64_t, uint64_t); '
                                         'rt_ui_piece_made(c->x[20], c->x[22]); } ' + _own(gen, a))
 
+# Widgets that place their pieces every frame (0x70009504d0, the battle's "RingInfo" - the Ring Moves panel - among
+# them: its position at +0x30 written from the widget's own, x 960 for that panel, the 16:9 screen's right edge): after
+# each `str q1, [x12, #0x30]`, runtime/hle/game.c rt_ui_piece_placed moves the piece x12 to the window's side if it's
+# one of the side pieces (rt_ui_piece_made) - drawn there that frame, not put back before it's drawn.
+UI_PIECE_PLACE_STORES = (0x7000950580, 0x7000950598)
+
+
+def _ui_piece_placed(gen, a):
+    assert gen.word(a) == 0x3d800d81, f'{a:#x}: not str q1, [x12, #0x30]'
+    return _own(gen, a) + ' { extern void rt_ui_piece_placed(uint64_t); rt_ui_piece_placed(c->x[12]); }'
+
+
+for _a in UI_PIECE_PLACE_STORES:
+    PATCHES[_a] = _ui_piece_placed
+
+# The field HUD's models placed by their bindings (0x700044b5b0, x19 the binding: its parent's matrix at +0x90..
+# times the model's own placement, x9 the model, written to x10 = [model + 0x170] at +0x40..+0x7f, the translation at
+# +0x70 by `stp q6, q0, [x10, #0x60]`): runtime/hle/game.c rt_ui_bind_placed after it moves the ones at the 16:9
+# screen's sides (by their model's name, at the binding's +0x18: the area's name) to the window's sides.
+def _ui_bind_placed(gen, a):
+    assert gen.word(a) == 0xad030146, f'{a:#x}: not stp q6, q0, [x10, #0x60]'
+    return (_own(gen, a) + ' { extern void rt_ui_bind_placed(uint64_t, uint64_t, uint64_t); '
+            'rt_ui_bind_placed(c->x[19], c->x[9], c->x[10]); }')
+
+
+PATCHES[0x700044b8a4] = _ui_bind_placed
+
+
+# The field's button guide (Help / Menu / Ask Olivia: the "Txt_KeyDisplay" model, which the coin piece's update,
+# 0x7000440070, places each frame - `str q1, [x8, #0x3c0]`, x 0 and its y, its rows laid out from the 16:9 screen's
+# left edge): runtime/hle/game.c rt_hud_guide_placed after it moves it to the window's left side as the HUD's pieces.
+def _hud_guide_placed(gen, a):
+    assert gen.word(a) == 0x3d80f101, f'{a:#x}: not str q1, [x8, #0x3c0]'
+    return _own(gen, a) + ' { extern void rt_hud_guide_placed(uint64_t); rt_hud_guide_placed(c->x[8]); }'
+
+
+PATCHES[0x70004402b4] = _hud_guide_placed
+
 # Whole frame steps above 60 FPS: countdowns that take their clock's frame step (a float, in 60 Hz vsyncs: 2 at 30
 # FPS) as a whole number - `ldr sN, [xB, #off]` from the frame-step object ([main + 0x184a020]; +0x68 the step of its
 # clock at +0x58, +0xa0 of the one at +0x90) and `fcvtzs wD, sN` right after - get it from runtime/hle/game.c
@@ -144,6 +182,24 @@ def _whole_step(gen, a):
 
 for _a in WHOLE_STEP_SITES:
     PATCHES[_a] = _whole_step
+
+# The same for a frame step handed to an animation as its argument and counted in whole frames (`fcvtzu wD, s0` as it
+# starts, the animation x0): 0x7000492bd0 steps the battle's action list sliding in (its rows: an elapsed count at
+# +0xa8 of a length at +0xa4) - at 120 FPS it moved only on frames that hitched, the list crawling in from off the
+# screen's left for seconds. Through runtime/hle/game.c rt_whole_steps_of, the steps added up for that animation.
+# Each entry: the destination w.
+WHOLE_STEP_ARGS = {0x7000492be4: 9}
+
+
+def _whole_step_arg(gen, a):
+    d = WHOLE_STEP_ARGS[a]
+    assert gen.word(a) == 0x1e390000 | d, f'{a:#x}: not fcvtzu w{d}, s0'
+    return (f'{{ extern uint32_t rt_whole_steps_of(uint64_t, float); '
+            f'c->x[{d}] = rt_whole_steps_of(c->x[0], VSF32(0)); }}')
+
+
+for _a in WHOLE_STEP_ARGS:
+    PATCHES[_a] = _whole_step_arg
 
 # ------------------------------------------------------------ built-in mods (the Video and Gameplay tabs)
 # A built-in mod is a switch: each entry is the instruction a mod puts at that address, and the game runs it while the
