@@ -45,6 +45,18 @@ void tegra_layout_init(TexLayout *t) {
     if (t->block_height_log2 + t->block_depth_log2 > 4) t->block_height_log2 = 4 - t->block_depth_log2;
 }
 
+// A packaged texture's own layout (BNTX: NVNpackagedTextureLayout, swizzled offline), applied after
+// tegra_layout_init: its first byte is the block height (log2 GOBs) in the low nibble and the block depth in the high
+// one. The Origami King's 16x11 RGBA16F 3D textures (light probes) are packaged 0x30 - block height 1 GOB, depth 8 -
+// and taken whole as a height (48, past 5: ignored) they kept the default layout and came out scrambled. (From
+// OrigamiKingRecomp, MIT - WenVil, commit f4b906f: tegra_layout_apply_packaged.)
+void tegra_layout_apply_packaged(TexLayout *t, uint64_t packaged_layout) {
+    uint8_t b0 = (uint8_t)packaged_layout;
+    uint32_t bh = b0 & 0xfu, bd = b0 >> 4;
+    if (bh <= 5) t->block_height_log2 = bh;
+    if (t->depth > 1 && bd <= 4) t->block_depth_log2 = bd;
+}
+
 // Block height shrinks with the level so a block never exceeds the level height.
 static uint32_t level_block_height(uint32_t bh_log2, uint32_t hb) {
     while (bh_log2 > 0 && (8u << (bh_log2 - 1)) >= hb) bh_log2--;
@@ -89,9 +101,8 @@ uint64_t tegra_layer_size(const TexLayout *t) {
     uint64_t size = 0;
     for (uint32_t i = 0; i < t->levels; i++) size += level_size(t, i, NULL);
     if (t->layers > 1) {
-        // layers are aligned to the level-0 block size
-        uint32_t bh = t->block_height_log2;
-        size = align_up(size, 512ull << bh);
+        // layers are aligned to the level-0 block size (its height and depth)
+        size = align_up(size, 512ull << (t->block_height_log2 + t->block_depth_log2));
     }
     return size;
 }
