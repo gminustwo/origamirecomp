@@ -174,6 +174,13 @@ int32_t rt_ring_countdown(uint64_t key, float step) {
     return g_settings.cheat_inf_ring_time ? 0 : n;
 }
 
+// The battle ring taking a move (tools/patches.py RING_MOVE_TAKEN: wld::btl::seq::PuzzleMoveRing's update storing the
+// moves left, wld::btl::mr::MagicRing's +0x1c): the count it would store, or the count as it was while the Cheats
+// tab's Infinite ring moves is on.
+uint32_t rt_ring_move_taken(uint32_t left, uint32_t was) {
+    return g_settings.cheat_inf_ring_moves ? was : left;
+}
+
 // Changes to the game's own files as it opens them (services/fs.c builtin_file_changes): none
 int rt_file_changes(const char *path, const RtWordChange **out) { (void)path, (void)out; return 0; }
 

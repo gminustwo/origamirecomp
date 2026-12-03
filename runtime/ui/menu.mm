@@ -845,6 +845,10 @@ static void tab_cheats_origami(void) {  // (runtime/hle/game.c cheats_frame)
     if (opt_toggle("Infinite ring time", &g_settings.cheat_inf_ring_time, false,
                    "In battle, the ring's timer stands still: take as long as you like to line enemies up."))
         settings_save();
+    if (opt_toggle("Infinite ring moves", &g_settings.cheat_inf_ring_moves, false,
+                   "In battle, ring moves don't run out: turn and slide the rings as often as you like. The turn "
+                   "ends when the ring's timer runs out (never, with Infinite ring time on too)."))
+        settings_save();
     cheat_files_section();
     opt_end();
 }

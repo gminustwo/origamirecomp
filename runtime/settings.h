@@ -141,6 +141,7 @@ typedef struct {
     bool cheat_max_coins;  // Cheats (Origami King): 999,999 coins, kept
     bool cheat_inf_confetti;  // Cheats (Origami King): the confetti bag kept full
     bool cheat_inf_ring_time;  // Cheats (Origami King): the battle ring's timer stands still (game.c rt_ring_countdown)
+    bool cheat_inf_ring_moves;  // Cheats (Origami King): the battle ring's moves don't run out (game.c rt_ring_move_taken)
     bool unlock_hard;    // Cheats: the new-game Difficulty screen lists Hard without the game finished (issue #64;
                          // runtime/hle/cheats.c rt_frontend_think) - the game saves the unlock, as after a finish
     bool wiimote;        // a Wii Remote (+ Nunchuk) is used when one is found (runtime/hle/wiimote.c)
