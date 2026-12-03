@@ -13,6 +13,10 @@
 //   mv:snap / find / same / still  positions: floats moving steadily while walking, then staying
 //   pokef:<hex address>=<float>   writes a float there
 //   mvset:<x>/<y>/<z>/<y now>     the positions mv found (whose y is y now) set to x, y, z: a teleport
+//   nar:<n> / nar8:<n>            narrowing: the first time every aligned 32-bit word (byte) of the heap holding n,
+//                                 after that those of them holding n now (a count shown on screen, as it changes)
+//   watch:<hex address>/<hex len> the functions touching those bytes from then on ([watch] lines)
+//   narw:[<first>/]<n>            the same for n words nar left (up to 32), from the first-th
 // Windows only (VirtualQuery for the committed parts of the guest window); never in a player's run.
 #include <stdio.h>
 #include <stdlib.h>
@@ -264,6 +268,55 @@ static void mover_keep(bool still, bool base) {
     LOG("[scan] movers: %zu %s\n", ncand, base ? "(where they are now)" : still ? "then stayed" : "moved the same again");
 }
 
+// nar / nar8: the words (bytes) still holding the values asked for, as offsets from the heap's start
+static uint32_t *nar_at;
+static size_t nar_n;
+static int nar_bytes;
+
+static void narrow(int bytes, uint32_t v) {
+    if (nar_at && nar_bytes != bytes) free(nar_at), nar_at = NULL;
+    if (!nar_at) {
+        size_t cap = 1u << 20, n = 0;
+        nar_at = malloc(cap * sizeof *nar_at);
+        for (uint64_t a = HEAP_BASE; a < HEAP_BASE + HEAP_MAX && nar_at;) {
+            uint64_t end;
+            bool ok = readable(a, &end);
+            if (end > HEAP_BASE + HEAP_MAX) end = HEAP_BASE + HEAP_MAX;
+            if (ok)
+                for (uint64_t q = a; q + bytes <= end; q += bytes) {
+                    uint32_t w = bytes == 4 ? *(const uint32_t *)(uintptr_t)q : *(const uint8_t *)(uintptr_t)q;
+                    if (w != v) continue;
+                    if (n == cap) {
+                        uint32_t *more = realloc(nar_at, (cap *= 2) * sizeof *nar_at);
+                        if (!more) { free(nar_at), nar_at = NULL; break; }
+                        nar_at = more;
+                    }
+                    nar_at[n++] = (uint32_t)((q - HEAP_BASE) / bytes);
+                }
+            a = end;
+        }
+        nar_n = nar_at ? n : 0, nar_bytes = bytes;
+    } else {
+        size_t k = 0;
+        uint64_t lo = 0, hi = 0;  // (the region last asked about, readable or not: the offsets go up)
+        bool ok = false;
+        for (size_t i = 0; i < nar_n; i++) {
+            uint64_t q = HEAP_BASE + (uint64_t)nar_at[i] * bytes;
+            if (q < lo || q >= hi) lo = q, ok = readable(q, &hi);
+            if (!ok) continue;
+            uint32_t w = bytes == 4 ? *(const uint32_t *)(uintptr_t)q : *(const uint8_t *)(uintptr_t)q;
+            if (w == v) nar_at[k++] = nar_at[i];
+        }
+        nar_n = k;
+    }
+    LOG("[scan] narrowing (%d-byte) to %u: %zu left\n", bytes, v, nar_n);
+    for (size_t i = 0; i < nar_n && i < 40; i++) {
+        uint64_t q = HEAP_BASE + (uint64_t)nar_at[i] * bytes;
+        LOG("[scan]   at %llx\n", (unsigned long long)q);
+        if (nar_n <= 8) dump(q & ~0x1full, 64);
+    }
+}
+
 void memscan_frame(uint64_t frame) {
     static const char *spec;
     static int init;
@@ -305,6 +358,36 @@ void memscan_frame(uint64_t frame) {
                 n++;
             }
             LOG("[scan] moved %d copies to %g %g %g\n", n, (double)x, (double)y, (double)z);
+        }
+        else if (!strcmp(kind, "nar")) narrow(4, (uint32_t)strtoul(arg, NULL, 10));
+        else if (!strcmp(kind, "nar8")) narrow(1, (uint32_t)strtoul(arg, NULL, 10));
+        else if (!strcmp(kind, "nard")) {  // nard: each word nar left (up to 64): the bytes before it, main's pointers near
+            for (size_t i = 0; i < nar_n && i < 64; i++) {
+                uint64_t q = HEAP_BASE + (uint64_t)nar_at[i] * nar_bytes, end;
+                LOG("[scan] candidate %zu at %llx:\n", i, (unsigned long long)q);
+                if (readable((q - 0x100) & ~0x1full, &end)) dump((q - 0x100) & ~0x1full, 0x140);
+                scan_ptr(q);
+            }
+        }
+        else if (!strcmp(kind, "narw")) {
+            extern void watch_add(uint64_t lo, uint64_t hi);
+            size_t first = 0, n = 32;
+            if (strchr(arg, '/')) sscanf(arg, "%zu/%zu", &first, &n);
+            else n = strtoul(arg, NULL, 10);
+            for (size_t i = first; i < nar_n && i < first + n && i < first + 32; i++) {
+                uint64_t q = HEAP_BASE + (uint64_t)nar_at[i] * nar_bytes;
+                watch_add(q, q + nar_bytes);
+            }
+        }
+        else if (!strcmp(kind, "watch")) {  // watch:<hex address>/<hex length>: the accesses to those bytes from now on
+            unsigned long long a = 0, len = 4;
+            uint64_t end;
+            if (sscanf(arg, "%llx/%llx", &a, &len) < 1 || !readable(a, &end)) continue;
+            extern uint64_t g_watch_lo, g_watch_hi;
+            extern void watch_arm(void);
+            g_watch_lo = a, g_watch_hi = a + len;
+            watch_arm();
+            LOG("[scan] watching %llx .. %llx\n", a, a + len);
         }
         else if (!strcmp(kind, "pokef")) {  // pokef:<hex address>=<float>: a float written there
             unsigned long long a = 0;
