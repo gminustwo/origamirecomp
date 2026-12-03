@@ -544,6 +544,7 @@ static void create_device(void) {
     b->shaderInt64 = h->shaderInt64;
     b->depthBiasClamp = h->depthBiasClamp;
     b->depthClamp = h->depthClamp;
+    g_vk.depth_clamp = h->depthClamp;
     b->largePoints = h->largePoints;
     b->sparseBinding = g_vk.dmabuf_import;
     b->wideLines = h->wideLines;
