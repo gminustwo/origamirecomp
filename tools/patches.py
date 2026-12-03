@@ -170,6 +170,24 @@ WHOLE_STEP_SITES = {
 RING_COUNTDOWN = 0x70008da79c
 
 
+# The battle ring's moves (wld::btl::mr::MagicRing, its +0x1c; +0x20 the most it holds, +0x18 the turn's): a move
+# taken in wld::btl::seq::PuzzleMoveRing's update (0x7000722640) - `ldp w8, w9, [x22, #0x1c]`, one less (at most the
+# +0x20), `str w8, [x22, #0x1c]`; its other stores there give one back (a move undone) or set the turn's. Found
+# 2026-12-03 by the count on screen (2, 1, 0) and the code touching it. The store goes through runtime/hle/game.c
+# rt_ring_move_taken, which keeps the count while the Cheats tab's Infinite ring moves is on.
+RING_MOVE_TAKEN = 0x7000727f84
+
+
+def _ring_move_taken(gen, a):
+    assert gen.word(a) == 0xb9001ec8, f'{a:#x}: not str w8, [x22, #0x1c]'
+    assert gen.word(a - 0x10) == 0x2943a6c8, f'{a - 0x10:#x}: not ldp w8, w9, [x22, #0x1c]'
+    return ('{ extern uint32_t rt_ring_move_taken(uint32_t, uint32_t); '
+            'c->x[8] = rt_ring_move_taken((uint32_t)c->x[8], (uint32_t)LD32(c->x[22] + 0x1cull)); } ' + _own(gen, a))
+
+
+PATCHES[RING_MOVE_TAKEN] = _ring_move_taken
+
+
 def _whole_step(gen, a):
     d, s, b, off = WHOLE_STEP_SITES[a]
     # (the instructions must be the ones described: `fcvtzs wD, sS` here, `ldr sS, [xB, #off]` before it)

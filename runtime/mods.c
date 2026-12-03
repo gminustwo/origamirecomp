@@ -2,8 +2,13 @@
 // mods/ (where texture mods go too - those are image files, not parts: never listed here). A mod's parts are
 // found where such a mod has them, its archive unpacked into its folder as it comes:
 //   <mod>/romfs, <mod>/exefs, <mod>/cheats
-//   <mod>/atmosphere/contents/0100A3900C3E2000/... , <mod>/contents/<that>/... , <mod>/<that>/...
-//   (and all that one folder further down, when the archive held a folder with the mod in it)
+//   <mod>/atmosphere/contents/0100A3900C3E2000/... ("content" too: some mods' instructions spell it so),
+//   <mod>/contents/<that>/... , <mod>/<that>/...
+//   (and all that a few folders further down, when the archive held folders with the mod in them: a named folder, a
+//   RELEASE folder, an emulator's load/<that>/<mod name> - next to screenshots or readme folders; the nearest found)
+//   mods/romfs itself: an archive with romfs/ at its top unpacked straight into mods/
+// The mods on GameBanana (2026-12-03: 21 listed, all game files - models, textures, battle data, music, text,
+// scripts - in these layouts; none with code patches or cheats).
 // romfs/: game files - each served in place of the game's own file of that path, or added to the game's RomFS when
 // it has none (services/fs.c rom_index, as the game opens its RomFS). cheats/: Atmosphere cheat files
 // (runtime/hle/cheatvm.c). exefs/: code patches (.ips / .pchtxt) for v1.0.1: the game's code is compiled ahead of
@@ -30,7 +35,7 @@
 #include "settings.h"
 
 #define MODS_DIR "mods"
-#define TITLE_ID "0100ecd018ebe000"
+#define TITLE_ID "0100a3900c3e2000"  // (Paper Mario: The Origami King; matched in any case)
 
 static ModInfo g_mods[MODS_MAX];
 static int g_n;
@@ -196,11 +201,13 @@ static bool find_parts(const char *base, ModInfo *m) {
     int nr = 0;
     snprintf(roots[nr++], sizeof roots[0], "%s", base);
     char a[1100], c[1100];
-    if (child_dir(base, "atmosphere", a, sizeof a) && child_dir(a, "contents", c, sizeof c) &&
-        child_dir(c, TITLE_ID, roots[nr], sizeof roots[0]))
-        nr++;
-    if (child_dir(base, "contents", c, sizeof c) && child_dir(c, TITLE_ID, roots[nr], sizeof roots[0])) nr++;
-    if (child_dir(base, TITLE_ID, roots[nr], sizeof roots[0])) nr++;
+    bool atmo = child_dir(base, "atmosphere", a, sizeof a);
+    for (int k = 0; k < 2 && nr < 4; k++) {  // (contents / content: both are written in mods' instructions)
+        const char *name = k ? "content" : "contents";
+        if (atmo && child_dir(a, name, c, sizeof c) && child_dir(c, TITLE_ID, roots[nr], sizeof roots[0])) nr++;
+        else if (child_dir(base, name, c, sizeof c) && child_dir(c, TITLE_ID, roots[nr], sizeof roots[0])) nr++;
+    }
+    if (nr < 4 && child_dir(base, TITLE_ID, roots[nr], sizeof roots[0])) nr++;
     for (int i = 0; i < nr; i++) {
         if (!m->romfs[0] && child_dir(roots[i], "romfs", tmp, sizeof tmp)) snprintf(m->romfs, sizeof m->romfs, "%s", tmp);
         if (!m->exefs[0] && child_dir(roots[i], "exefs", tmp, sizeof tmp)) snprintf(m->exefs, sizeof m->exefs, "%s", tmp);
@@ -210,6 +217,36 @@ static bool find_parts(const char *base, ModInfo *m) {
     if (!m->exefs[0] && child_dir(base, "atmosphere", a, sizeof a) && child_dir(a, "exefs_patches", tmp, sizeof tmp))
         snprintf(m->exefs, sizeof m->exefs, "%s", tmp);
     return m->romfs[0] || m->exefs[0] || m->cheats[0];
+}
+
+// find_parts in base, or in the nearest folder below it that has them (breadth first, 4 folders down at most; not
+// into a romfs, exefs or cheats folder of a mod's, or a folder of screenshots)
+static bool find_parts_below(const char *base, ModInfo *m) {
+    if (find_parts(base, m)) return true;
+    enum { MAX_Q = 256 };
+    static char q[MAX_Q][1100];  // (scan holds g_scan_lock: one at a time)
+    static int depth[MAX_Q];
+    int head = 0, tail = 0;
+    snprintf(q[tail], sizeof q[0], "%s", base), depth[tail++] = 0;
+    while (head < tail) {
+        const char *dir = q[head];
+        int dd = depth[head++];
+        if (dd >= 4) continue;
+        DIR *s = opendir(dir);
+        struct dirent *f;
+        while (s && (f = readdir(s))) {
+            if (f->d_name[0] == '.' || eq_ci(f->d_name, "romfs") || eq_ci(f->d_name, "exefs") ||
+                eq_ci(f->d_name, "cheats") || eq_ci(f->d_name, "screenshots") || eq_ci(f->d_name, "__macosx"))
+                continue;
+            char p[1400];
+            snprintf(p, sizeof p, "%s/%s", dir, f->d_name);
+            if (!is_dir(p)) continue;
+            if (find_parts(p, m)) { closedir(s); return true; }
+            if (tail < MAX_Q) snprintf(q[tail], sizeof q[0], "%s", p), depth[tail++] = dd + 1;
+        }
+        if (s) closedir(s);
+    }
+    return false;
 }
 
 // the place of name in a '|' list (-1: not there)
@@ -268,20 +305,8 @@ static void scan(void) {
         ModInfo *m = &found[n];
         memset(m, 0, sizeof *m);
         snprintf(m->name, sizeof m->name, "%s", e->d_name);
-        if (!find_parts(base, m)) {  // (one folder further down: an archive that held a folder)
-            DIR *s = opendir(base);
-            struct dirent *f;
-            char only[1100] = "";
-            int dirs = 0;
-            while (s && (f = readdir(s))) {
-                if (f->d_name[0] == '.') continue;
-                char p[1400];
-                snprintf(p, sizeof p, "%s/%s", base, f->d_name);
-                if (is_dir(p) && dirs++ == 0) snprintf(only, sizeof only, "%s", p);
-            }
-            if (s) closedir(s);
-            if (dirs != 1 || !find_parts(only, m)) continue;  // (a folder of texture mods, or nothing a mod has)
-        }
+        if (eq_ci(e->d_name, "romfs")) snprintf(m->romfs, sizeof m->romfs, "%s", base);  // (unpacked into mods/)
+        else if (!find_parts_below(base, m)) continue;  // (a folder of texture mods, or nothing a mod has)
         m->romfs_files = m->romfs[0] ? count_files(m->romfs, NULL) : 0;
         m->exefs_files = m->exefs[0] ? count_files(m->exefs, ".ips") + count_files(m->exefs, ".pchtxt") : 0;
         m->cheat_files = m->cheats[0] ? count_files(m->cheats, ".txt") : 0;

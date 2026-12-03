@@ -273,41 +273,66 @@ void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
 
 // ---- crash reporting
 
-// Debug data watchpoint: the page is protected; accesses in [lo, hi) are attributed to the host
-// function (f_<guest addr>) doing them, then the page is reopened until the next re-arm.
+// Debug data watchpoints: the pages are protected; accesses in [lo, hi) are attributed to the host
+// function (f_<guest addr>) doing them, then the page is reopened until the next re-arm. g_watch_lo / hi: the one
+// range watch_arm adds; watch_add adds more (up to 32: runtime/hle/memscan.c narw).
 uint64_t g_watch_lo, g_watch_hi;
-static uint64_t watch_page;
+static struct { uint64_t lo, hi, page; } watch_r[32];
+static _Atomic int watch_n;
 static void *watch_thread(void *a) {
     (void)a;
-    int r = plat_protect(watch_page, PLAT_PAGE, PLAT_PROT_NONE);
-    fprintf(stderr, "[watch] page %llx protect -> %d\n", (unsigned long long)watch_page, r);
-    for (;;) { plat_protect(watch_page, PLAT_PAGE, PLAT_PROT_NONE); usleep(100); }
+    for (;;) {
+        for (int i = 0; i < watch_n; i++) plat_protect(watch_r[i].page, PLAT_PAGE, PLAT_PROT_NONE);
+        usleep(100);
+    }
     return NULL;
 }
-void watch_arm(void) {
-    if (!g_watch_lo || watch_page) return;
-    watch_page = g_watch_lo & ~(PLAT_PAGE - 1);
-    pthread_t t;
-    pthread_create(&t, NULL, watch_thread, NULL);
+static void watch_add_range(uint64_t lo, uint64_t hi) {
+    static bool started;
+    if (watch_n >= 32) return;
+    int i = watch_n;
+    watch_r[i].lo = lo, watch_r[i].hi = hi, watch_r[i].page = lo & ~(uint64_t)(PLAT_PAGE - 1);
+    watch_n = i + 1;
+    int r = plat_protect(watch_r[i].page, PLAT_PAGE, PLAT_PROT_NONE);
+    fprintf(stderr, "[watch] %d: %llx .. %llx (page protect -> %d)\n", i, (unsigned long long)lo,
+            (unsigned long long)hi, r);
+    if (!started) {
+        started = true;
+        pthread_t t;
+        pthread_create(&t, NULL, watch_thread, NULL);
+    }
 }
+void watch_arm(void) {
+    if (g_watch_lo) watch_add_range(g_watch_lo, g_watch_hi);
+}
+void watch_add(uint64_t lo, uint64_t hi) { watch_add_range(lo, hi); }
 
 bool rt_fault_watch(uint64_t fa, uint64_t pc) {
-    if (!watch_page || fa < watch_page || fa >= watch_page + PLAT_PAGE) return false;
-    if (fa >= g_watch_lo && fa < g_watch_hi) {
-        static char seen[64][48];
+    bool ours = false;
+    for (int i = 0; i < watch_n; i++) {
+        if (fa < watch_r[i].page || fa >= watch_r[i].page + PLAT_PAGE) continue;
+        ours = true;
+        if (fa < watch_r[i].lo || fa >= watch_r[i].hi) continue;
+        static char seen[256][56];
         static int nseen;
         const char *nm = host_sym(pc, NULL);
         if (!nm) nm = "?";
-        char key[48];  // (each function + offset once)
-        snprintf(key, sizeof key, "%.36s+%llx", nm, (unsigned long long)(fa - g_watch_lo));
+        char key[56];  // (each range, function and offset once)
+        snprintf(key, sizeof key, "%d %.36s+%llx", i, nm, (unsigned long long)(fa - watch_r[i].lo));
         bool found = false;
-        for (int i = 0; i < nseen; i++) found |= !strcmp(seen[i], key);
-        if (!found && nseen < 64) {
-            snprintf(seen[nseen++], 48, "%s", key);
-            fprintf(stderr, "[watch] +%#llx by %s\n", fa - g_watch_lo, nm);
+        for (int k = 0; k < nseen; k++) found |= !strcmp(seen[k], key);
+        if (!found && nseen < 256) {
+            snprintf(seen[nseen++], sizeof seen[0], "%s", key);
+            extern uint64_t renderer_present_count(void);
+            fprintf(stderr, "[watch] %d (%llx) +%#llx by %s, frame %llu, now %08x\n", i,
+                    (unsigned long long)watch_r[i].lo, (unsigned long long)(fa - watch_r[i].lo), nm,
+                    (unsigned long long)renderer_present_count(), *(volatile uint32_t *)(uintptr_t)watch_r[i].lo);
         }
     }
-    plat_protect(watch_page, PLAT_PAGE, PLAT_PROT_RW);
+    if (!ours) return false;
+    for (int i = 0; i < watch_n; i++)
+        if (fa >= watch_r[i].page && fa < watch_r[i].page + PLAT_PAGE)
+            plat_protect(watch_r[i].page, PLAT_PAGE, PLAT_PROT_RW);
     return true;
 }
 
