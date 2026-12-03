@@ -697,13 +697,16 @@ void rt_ui_piece_placed(uint64_t piece) {
 // of it, a right-hand piece's the other way round
 // (and within 150 up or down of it, when its y is known)
 // Or within reach of a point the UI was just placed over by projecting it (rt_proj_out_entered: a speech balloon over
-// someone near the window's side, past the 16:9 screen's).
+// someone near the window's side, past the 16:9 screen's) - not in battles: the comments from the stands aren't drawn
+// as the 2D exec.c asks about, and the points of theirs and of the battle's other balloons held the "Start Battle" tag,
+// parked past the screen's left side, in the window (cut off by its edge).
 static struct { float x, y; uint64_t frame; } g_proj_put[16];
 static _Atomic unsigned g_proj_next;
 bool game_hud_near(float x0, float x1, float y0, float y1) {
     extern uint64_t renderer_present_count(void);
     uint64_t now = renderer_present_count();
-    for (int i = 0; i < 16; i++)
+    bool battle = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8) & 0x40;  // (the pause flags)
+    for (int i = 0; i < 16 && !battle; i++)
         if (g_proj_put[i].frame + 3 >= now && x1 >= g_proj_put[i].x - 500 && x0 <= g_proj_put[i].x + 500 &&
             y1 >= g_proj_put[i].y - 450 && y0 <= g_proj_put[i].y + 450)
             return true;
