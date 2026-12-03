@@ -5968,7 +5968,7 @@ static void draw_(CmdRec *r, bool indexed) {
     // window's sides - the bars and the checks reach the window's edges, continued, not stretched. Not other pictures
     // over the whole screen: they would repeat.
     // A menu's pieces placed on the 16:9 screen's left or right edge (the pause menu's L / R buttons: circles centered
-    // there, x +-960.68, half of each past the edge, and their letters; at most 400 units across): out to the window's
+    // there, x +-960.68, half of each past the edge, and their letters; at most 460 units across): out to the window's
     // edge as the HUD goes (menu_dx, pixels; runtime/hle/game.c game_hud_shift), half past it as on a 16:9 screen.
     // Those and the HUD's own pieces (game_hud_holds) are drawn without the 16:9 middle's clip (menu_free).
     bool menu_band = false, menu_free = false;
@@ -5984,8 +5984,10 @@ static void draw_(CmdRec *r, bool indexed) {
             const float *m = (const float *)(uintptr_t)st.ubuf[0][7].addr;  // (ui_extent's matrix: row 0's x at [3])
             extern bool game_hud_holds(float x0, float x1, float y0, float y1, float tx, float ty);
             bool hud = game_hud_holds(bx0, bx1, by0, by1, m[3], m[7]);
-            int side = !hud && bx1 - bx0 <= 400 && by1 - by0 <= 400 && fabsf(fabsf(m[3]) - 961.7f) < 2.0f ?
-                       (m[3] < 0 ? -1 : 1) : 0;
+            // (placed at x +-955 .. 1000, y 0: switching tabs, the circle turns - a pie wipe to the next tab's color,
+            // its box up to 430 across - and the pressed letter bounces out to 994 and back)
+            int side = !hud && bx1 - bx0 <= 460 && by1 - by0 <= 460 && fabsf(m[7]) < 2.0f && fabsf(m[3]) >= 955.0f &&
+                       fabsf(m[3]) <= 1000.0f ? (m[3] < 0 ? -1 : 1) : 0;
             menu_free = hud || side;
             if (side) {
                 extern float game_hud_shift(void);
