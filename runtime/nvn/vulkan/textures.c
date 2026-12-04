@@ -1224,7 +1224,7 @@ static void upload_texture_(NvnTexture *t, TexBackend *b) {
     bool sparse = t->pool && (t->pool->flags & NVN_POOL_VIRTUAL);
     if ((!t->addr && !sparse) || t->target == 10) return;
     if (b->mod_img) mod_poll(t, b);
-    if (b->glyph && b->glyph_gen != glyph_generation()) b->uploaded = false;  // (a button icon to draw another way)
+    if ((b->glyph || b->glyph_font) && b->glyph_gen != glyph_generation()) b->uploaded = false;  // (a button icon to draw another way)
     if (b->suit && b->suit_gen != suitmods_generation()) b->uploaded = false;  // (a suit in other colors: made again)
     // (Suit colors turned on: a suit texture loaded before then is named and made at its next check)
     if (!b->suit && !b->mod && b->uploaded && suitmods_candidate(t->width, t->height, t->format) &&
@@ -1356,6 +1356,8 @@ upload:
     if (dump_small < 0) dump_small = getenv("LARECOMP_DUMP_SMALL_TEX") ? atoi(getenv("LARECOMP_DUMP_SMALL_TEX")) : 0;
     bool dumping = dump_small && (int)t->width <= dump_small && (int)t->height <= dump_small;
     if (b->astc_bw && !dumping && upload_astc_gpu(t, b, base, layers, levels, layer_size, linear)) return;
+    // a font's glyph sheets with button glyphs (TTYD's button font: runtime/hle/glyphs.c), redrawn below
+    b->glyph_font = (int8_t)(glyph_font_match(base, t->width, t->height, t->format, layers) + 1);
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
             LevelLayout l = tegra_level(&t->layout, lv);
@@ -1390,15 +1392,24 @@ upload:
             {
                 Fill f = {.src = src, .dst = lin, .stride = t->stride, .wb = l.wb, .hb = l.hb, .d = l.d, .bpb = fi->bpb,
                           .bhl = l.block_height_log2, .bdl = l.block_depth_log2, .row = row, .linear = linear};
-                if (expand || dumping) fill_run(&f);  // (read below: RGB expanded, dumped)
+                // (read below: RGB expanded, dumped, a font's buttons, a button picture - its smaller levels too)
+                if (expand || dumping || (b->glyph_font && lv == 0) || (lv == 0 && layer == 0 && glyph_candidate(l.w, l.h, t->format)) ||
+                    (lv > 0 && layer == 0 && b->glyph))
+                    fill_run(&f);
                 else tex_fill(&f, sz);                // (the button icons' check reads only 36 x 36: filled inline)
             }
             if (slow_ms) ut_swz += SDL_GetTicksNS() - q0;
+            if (b->glyph_font && lv == 0 && !linear && l.d == 1) {
+                glyph_font_redraw(b->glyph_font - 1, layer, lin, l.w, l.h);
+                b->glyph_gen = glyph_generation();
+            }
             if (dumping && lv == 0 && layer == 0) dump_small_tex(b->data_hash, l.w, l.h, t->format, lin, sz);
             // the game's button prompt icons, drawn for the controller in use (runtime/hle/glyphs.c)
             if (lv == 0 && layer == 0 && !expand) {
                 b->glyph = (int16_t)(glyph_match(l.w, l.h, t->format, t->layout.levels, lin, sz) + 1);
                 if (b->glyph) glyph_redraw(b->glyph - 1, lin, l.w, l.h), b->glyph_gen = glyph_generation();
+            } else if (lv > 0 && layer == 0 && b->glyph && !expand) {
+                glyph_redraw_level(b->glyph - 1, lv, lin, l.w, l.h);
             }
             {   // (debug) LARECOMP_DUMP_TEX=<w>x<h>: level 0 of uploads that size, as stored and as decoded
                 static int dw = -1, dh;

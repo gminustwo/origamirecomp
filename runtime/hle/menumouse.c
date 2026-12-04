@@ -150,6 +150,10 @@ static void rt_before_think(Cpu *c) {
     g_before_think(c);
 }
 
+// Whether the game's menus take the mouse (input.c, glyphs.c): Prime's, once hooked. TTYD's don't (never hooked): its
+// mouse buttons are their bindings everywhere.
+bool menumouse_active(void) { return g_before_think != NULL; }
+
 void menumouse_hooks_init(void) {  // (game.c game_hooks_init, each boot)
     if (g_log < 0) g_log = getenv("LARECOMP_LOG_MENU_MOUSE") ? atoi(getenv("LARECOMP_LOG_MENU_MOUSE")) : 0;
     fn_component = guest_sym("_ZN19CStateManagerObject13ComponentByIdE15CValueVersionIdIjjtLj16ELj16EE");

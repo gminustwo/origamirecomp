@@ -129,6 +129,9 @@ bool game_art_load(const char *path, const char *name, GameArt *out) {
     if (!sw || !lin || !px) { free(sw), free(lin), free(px), free(d); return false; }
     memcpy(sw, d + data, size);
     tegra_deswizzle(sw, lin, wb, hb, 1, bpb, bh, 0);
+    out->lin_hash = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < (size_t)wb * hb * bpb; i++) out->lin_hash = (out->lin_hash ^ lin[i]) * 0x100000001b3ull;
+    out->format = rd32(ti + 0x1C), out->levels = rd16(ti + 0x16);
     uint32_t pw = bc ? wb * 4 : w;  // (decoded rows: whole blocks wide)
     for (uint32_t by = 0; by < hb; by++)
         for (uint32_t bx = 0; bx < wb; bx++) {
