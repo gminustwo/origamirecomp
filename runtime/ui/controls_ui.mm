@@ -101,8 +101,8 @@ extern "C" void controls_bindings_draw(float scale) {
             if (cur) ImGui::PopStyleColor();
         }
     }
-    if (PRIME_OPTIONS) {  // (Prime's GameCube layout and button icons: runtime/hle/game.c, glyphs.c)
-        {   // GameCube layout (runtime/hle/bindings.c, input.c gamecube_update, game.c gamecube_frame)
+    {
+        if (PRIME_OPTIONS) {   // Prime's GameCube layout (runtime/hle/bindings.c, input.c gamecube_update, game.c gamecube_frame)
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("GameCube layout");
             static const char *const gl[GC_LAYOUT_COUNT] = {"Off", "Auto: with a GameCube controller", "On: any controller"};
@@ -127,7 +127,8 @@ extern "C" void controls_bindings_draw(float scale) {
             ImGui::TextUnformatted("Button icons");
             static const char *const set[ICONS_COUNT] = {"Auto", "Switch", "Xbox", "PlayStation", "Keyboard & mouse", "Wii Remote",
                                                          "GameCube"};
-            for (int i = 0; i < ICONS_COUNT; i++) {
+            int shown = PRIME_OPTIONS ? ICONS_COUNT : ICONS_WII;  // (Wii Remote and GameCube: Prime's layouts)
+            for (int i = 0; i < shown; i++) {
                 ImGui::SameLine();
                 bool cur = g_settings.button_icons == i;
                 if (cur) ImGui::PushStyleColor(ImGuiCol_Button, theme::frame_on);
@@ -142,15 +143,15 @@ extern "C" void controls_bindings_draw(float scale) {
         }
     }
     ImGui::PushTextWrapPos(0);
+    if (g_settings.button_icons == ICONS_AUTO) {
+        static const char *const now[ICONS_COUNT] = {"", "Switch", "Xbox", "PlayStation", "keyboard & mouse", "Wii Remote",
+                                                     "GameCube"};
+        ImGui::TextDisabled("Button icons: the game's prompts show the buttons of whatever you used last (now: %s), "
+                            "as you've bound them.", now[glyphs_current() % ICONS_COUNT]);
+    } else {
+        ImGui::TextDisabled("Button icons: the game's prompts show these buttons, as you've bound them.");
+    }
     if (PRIME_OPTIONS) {
-        if (g_settings.button_icons == ICONS_AUTO) {
-            static const char *const now[ICONS_COUNT] = {"", "Switch", "Xbox", "PlayStation", "keyboard & mouse", "Wii Remote",
-                                                         "GameCube"};
-            ImGui::TextDisabled("Button icons: the game's prompts show the buttons of whatever you used last (now: %s), "
-                                "as you've bound them.", now[glyphs_current() % ICONS_COUNT]);
-        } else {
-            ImGui::TextDisabled("Button icons: the game's prompts show these buttons, as you've bound them.");
-        }
         ImGui::TextDisabled("GameCube layout%s: plays as Metroid Prime did on the GameCube. The game's Classic controls "
                             "(the stick walks and turns, R held looks around, L pressed all the way locks on, A shoots, B "
                             "jumps, X morphs, Y fires a missile, the C-stick picks beams, the d-pad visors, Z the map, Start "
@@ -198,7 +199,7 @@ extern "C" void controls_bindings_draw(float scale) {
         else if (kind == 2)
             snprintf(msg, sizeof msg, "%s is now %s; %s moved to %s (swapped).", bind_input_name(rslot), now,
                      bind_input_name(rother), other);
-        else if (kind == 3) snprintf(msg, sizeof msg, "Cancelled: %s unchanged.", bind_input_name(rslot));
+        else if (kind == 3) snprintf(msg, sizeof msg, "Canceled: %s unchanged.", bind_input_name(rslot));
         else if (kind == 4) snprintf(msg, sizeof msg, "Nothing pressed: %s unchanged.", bind_input_name(rslot));
         if ((kind == 1 || kind == 2) && rdev == BIND_DEV_KEY) {  // a combo's first keys bound by themselves too
             int k[BIND_COMBO], nk = bind_key_combo(rslot, k);

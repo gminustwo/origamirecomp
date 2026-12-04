@@ -166,6 +166,206 @@ uint32_t rt_whole_steps_of(uint64_t obj, float step) {
     return slot[i].whole;
 }
 
+// Scripts' frames above 30 FPS. The game's events, puzzles and many objects are AngelScript (romfs script/**), run as
+// script threads the game resumes once a frame; `next_frame()` (0x70005c5db0) gives up the rest of the frame. Most
+// scripts that loop on it scale what they do by the frame's time (get_field_frame_count() and the like: the frame's
+// step), but some count frames: Overlook Tower's 3rd floor moves its pencil missiles a fixed distance a frame and
+// times their waves in frames (THIRDFLOOR_MISSILE::UpdateMissile, Phase_INSIDE, cMissile::Update_Curve, ...), so at 60
+// FPS they flew twice as fast and the ladder switch was never hit. Above 30 FPS (tools/patches.py SCRIPT_NEXT_FRAME)
+// next_frame() called by a script function that hasn't read the frame's time returns once 2 vsyncs of the script's
+// clock have passed - one of the game's own 30 FPS frames; what's left over is carried into the next one, so 90 and
+// 144 FPS keep 30 a second on average. A function that reads the frame's time (SCRIPT_TIME_READS: the
+// get_*_frame_count / get_*_msec_count natives) runs every frame from then on, as before. While a script waits that
+// way, button presses (SCRIPT_PAD_LOADS: the trigger, repeat and release words its IsTrig* / IsRepeat* / IsRelease*
+// natives read) are kept, and it sees those of the frames it waited through: a press lasts one frame at 60, and a
+// script looking every second frame would miss half of them. 30 FPS: the game's own. LARECOMP_NO_SCRIPT_PACE=1 (test)
+// turns it off, to compare.
+// The calling script function: the script thread's AngelScript context ([thread + 0x18], AngelScript 2.30.2's
+// asCContext: +0x10 its engine, +0x20 the function running), checked against the function's own engine pointer (+0x18
+// of an asCScriptFunction; its name, an asCString, at +0x48). Not found: the game's own next frame.
+typedef struct {
+    uint64_t thread, func;
+    uint32_t call_frame, last_frame, end_frame, resume_frame;
+    float rem, carry;
+    uint8_t waiting, time_read;
+} PaceThread;
+typedef struct { uint64_t func; uint32_t steps; uint8_t time_aware, seen; } PaceFunc;  // (steps: LARECOMP_LOG_PACE)
+// Script functions that count frames only for looks and run every frame anyway: smoother above 30 FPS, a little
+// quicker. Run_DistantViewRotate (Overlook Tower's floors): the far scenery turned after the camera through a low-pass
+// filter, set each frame - at 30 FPS frames it stepped behind the camera as it turned.
+static const char *const g_pace_smooth[] = {"Run_DistantViewRotate"};
+static PaceThread g_pace_t[512];
+static PaceFunc g_pace_f[4096];
+static struct { uint32_t frame; uint8_t lo[12], hi[12]; } g_pace_pad[16];  // each frame's pad words, by frame & 15
+static atomic_flag g_pace_lock = ATOMIC_FLAG_INIT;
+static void pace_lock(void) { while (atomic_flag_test_and_set_explicit(&g_pace_lock, memory_order_acquire)) {} }
+static void pace_unlock(void) { atomic_flag_clear_explicit(&g_pace_lock, memory_order_release); }
+static int pace_off(void) {
+    static int off = -1;
+    if (off < 0) off = getenv("LARECOMP_NO_SCRIPT_PACE") != NULL;
+    return off || !rt_mod(MOD_FPS60);
+}
+static int guest_ptr(uint64_t p) { return p >= MAIN_BASE && p < HEAP_BASE + HEAP_MAX && !(p & 7); }
+static uint32_t pace_frame(void) { return *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a000); }
+
+static PaceThread *pace_thread(uint64_t thread, uint32_t frame, int add) {
+    unsigned n = sizeof g_pace_t / sizeof g_pace_t[0], i = (unsigned)((thread >> 4) * 2654435761u) % n, free = n;
+    for (unsigned k = 0; k < 32; k++, i = (i + 1) % n) {
+        if (g_pace_t[i].thread == thread) return &g_pace_t[i];
+        if (free == n && (!g_pace_t[i].thread || frame - g_pace_t[i].last_frame > 3600)) free = i;  // (empty, or long idle)
+    }
+    if (!add || free == n) return NULL;
+    memset(&g_pace_t[free], 0, sizeof g_pace_t[free]);
+    g_pace_t[free].thread = thread, g_pace_t[free].last_frame = frame;
+    return &g_pace_t[free];
+}
+static PaceFunc *pace_func(uint64_t func) {
+    unsigned n = sizeof g_pace_f / sizeof g_pace_f[0], i = (unsigned)((func >> 4) * 2654435761u) % n;
+    for (unsigned k = 0; k < 64; k++, i = (i + 1) % n) {
+        if (g_pace_f[i].func == func) return &g_pace_f[i];
+        if (!g_pace_f[i].func) { g_pace_f[i].func = func; return &g_pace_f[i]; }
+    }
+    return NULL;
+}
+static uint64_t pace_script_func(uint64_t thread) {
+    uint64_t ctx = LD64(thread + 0x18);
+    if (!guest_ptr(ctx)) return 0;
+    uint64_t engine = LD64(ctx + 0x10), f = LD64(ctx + 0x20);
+    return guest_ptr(f) && guest_ptr(engine) && LD64(f + 0x18) == engine ? f : 0;
+}
+static void pace_func_name(uint64_t f, char *out, size_t cap) {
+    uint32_t len = LD32(f + 0x48);
+    const char *s = len <= 11 ? (const char *)(uintptr_t)(f + 0x50) : NULL;
+    if (len > 11 && guest_ptr(LD64(f + 0x50) & ~7ull)) s = (const char *)(uintptr_t)LD64(f + 0x50);
+    if (!s || len >= cap) { snprintf(out, cap, "?"); return; }
+    for (uint32_t i = 0; i < len; i++) out[i] = s[i] >= 32 && s[i] < 127 ? s[i] : '?';
+    out[len] = 0;
+}
+static void pace_log(uint64_t f, const char *what) {
+    static int lines;
+    char name[64];
+    if (lines >= 200) return;
+    if (++lines == 200) { LOG("[script] (no more lines about script frames)\n"); return; }
+    pace_func_name(f, name, sizeof name);
+    LOG("[script] %s (%llx): %s\n", name, (unsigned long long)f, what);
+}
+// The pad's words for this frame (the first look at it this frame): [main + 0x184a010], +0xc.. and +0x32c.. (repeat,
+// trigger, release; the two sets of pad natives)
+static void pace_pad_sample(uint32_t frame) {
+    unsigned k = frame & 15;
+    if (g_pace_pad[k].frame == frame) return;
+    uint64_t pad = LD64(MAIN_BASE + 0x184a010);
+    if (!guest_ptr(pad)) return;
+    memcpy(g_pace_pad[k].lo, (const void *)(uintptr_t)(pad + 0xc), 12);
+    memcpy(g_pace_pad[k].hi, (const void *)(uintptr_t)(pad + 0x32c), 12);
+    g_pace_pad[k].frame = frame;
+}
+
+// (test) LARECOMP_LOG_SCRIPT_PACE=1: every 10 s, how many times a second each script function went on from next_frame()
+static void pace_rates(void) {
+    static int on = -1;
+    static uint64_t t0;
+    if (on < 0) on = getenv("LARECOMP_LOG_SCRIPT_PACE") != NULL;
+    if (!on) return;
+    uint64_t now = plat_now_ns();
+    if (!t0) t0 = now;
+    if (now - t0 < 10000000000ull) return;
+    double s = (now - t0) / 1e9;
+    t0 = now;
+    for (unsigned i = 0; i < sizeof g_pace_f / sizeof g_pace_f[0]; i++) {
+        PaceFunc *pf = &g_pace_f[i];
+        if (!pf->func || !pf->steps) continue;
+        char name[64];
+        pace_func_name(pf->func, name, sizeof name);
+        LOG("[script] %s: %.1f a second (%s)\n", name, pf->steps / s, pf->time_aware ? "every frame" : "30 FPS frames");
+        pf->steps = 0;
+    }
+}
+
+// next_frame()'s step (its `ldr s8, [x8]`, the script's clock's step this frame; the script thread x22): the step - it
+// goes on next frame - or 0, asked again next frame (the game's own way with a stopped clock).
+uint32_t rt_script_next_frame(uint64_t thread, uint32_t step_bits) {
+    float step;
+    memcpy(&step, &step_bits, 4);
+    if (pace_off()) return step_bits;
+    uint32_t frame = pace_frame();
+    pace_lock();
+    pace_pad_sample(frame);
+    PaceThread *t = pace_thread(thread, frame, 1);
+    if (!t) { pace_unlock(); return step_bits; }
+    if (!t->waiting || frame - t->last_frame > 1) {  // a new call (not this one asked again)
+        uint64_t f = pace_script_func(thread);
+        PaceFunc *pf = f ? pace_func(f) : NULL;
+        if (pf && t->time_read && !pf->time_aware) {
+            pf->time_aware = 1;
+            if (pf->seen) pace_log(f, "reads the frame's time: every frame");
+        }
+        if (pf && !pf->seen) {
+            pf->seen = 1;
+            char name[64];
+            pace_func_name(f, name, sizeof name);
+            for (unsigned i = 0; i < sizeof g_pace_smooth / sizeof g_pace_smooth[0]; i++)
+                if (!strcmp(name, g_pace_smooth[i])) pf->time_aware = 1;
+            pace_log(f, pf->time_aware ? "every frame" : "counts frames: one every 1/30 s");
+        }
+        t->time_read = 0, t->func = f, t->resume_frame = 0;
+        if (!pf || pf->time_aware) {  // the game's own next frame
+            t->waiting = 0, t->last_frame = frame;
+            if (pf) pf->steps++;
+            pace_rates();
+            pace_unlock();
+            return step_bits;
+        }
+        t->rem = 2.0f + (t->end_frame + 1 == frame ? t->carry : 0.0f);  // (straight back: the last one's overshoot)
+        t->call_frame = frame, t->waiting = 1;
+    }
+    t->last_frame = frame;
+    if (!(step > 0)) { pace_unlock(); return 0; }  // (the clock stopped: no time passed)
+    t->rem -= step;
+    if (t->rem > 0.001f) { pace_unlock(); return 0; }
+    t->carry = t->rem < -1.0f ? 0.0f : t->rem;
+    t->waiting = 0, t->end_frame = frame, t->resume_frame = frame + 1;
+    PaceFunc *pf = t->func ? pace_func(t->func) : NULL;
+    if (pf) pf->steps++;
+    pace_rates();
+    pace_unlock();
+    return step_bits;
+}
+
+// A script reading the frame's time (the get_*_frame_count / get_*_msec_count natives, as they find the script
+// thread's clock): its function runs every frame from its next next_frame() on.
+void rt_script_time_read(uint64_t thread) {
+    if (pace_off()) return;
+    pace_lock();
+    PaceThread *t = pace_thread(thread, pace_frame(), 1);
+    if (t) t->time_read = 1;
+    pace_unlock();
+}
+
+// A script's pad native loading a byte or word of the repeat / trigger / release words (thread: the script thread):
+// as it is, or - on the frame a script waiting for its next 30 FPS frame goes on - with the presses of the frames it
+// waited through.
+uint32_t rt_script_pad(uint64_t thread, uint64_t ea, int size, uint32_t live) {
+    if (pace_off()) return live;
+    uint64_t pad = LD64(MAIN_BASE + 0x184a010);
+    int off = (int)(ea - pad), lo = off >= 0xc && off + size <= 0x18, hi = off >= 0x32c && off + size <= 0x338;
+    if (!lo && !hi) return live;
+    uint32_t frame = pace_frame(), v = live;
+    pace_lock();
+    PaceThread *t = pace_thread(thread, frame, 0);
+    if (t && t->resume_frame == frame && frame - t->call_frame <= 16) {
+        for (uint32_t f = t->call_frame + 1; f != frame; f++) {
+            unsigned k = f & 15;
+            if (g_pace_pad[k].frame != f) continue;
+            uint32_t w = 0;
+            memcpy(&w, (lo ? g_pace_pad[k].lo + (off - 0xc) : g_pace_pad[k].hi + (off - 0x32c)), (size_t)size);
+            v |= w;
+        }
+    }
+    pace_unlock();
+    return v;
+}
+
 // The battle ring's timer counting down (tools/patches.py RING_COUNTDOWN: 0x70008da79c, the timer object's +0x220,
 // in 1/60 s): its whole steps, or none while the Cheats tab's Infinite ring time is on - the timer stands still where
 // the battle set it (and the steps still add up, so it goes on evenly when the cheat is turned off).
@@ -706,25 +906,42 @@ void rt_ui_piece_placed(uint64_t piece) {
 // Or within reach of a point the UI was just placed over by projecting it (rt_proj_out_entered: a speech balloon over
 // someone near the window's side, past the 16:9 screen's) - not in battles: the comments from the stands aren't drawn
 // as the 2D exec.c asks about, and the points of theirs and of the battle's other balloons held the "Start Battle" tag,
-// parked past the screen's left side, in the window (cut off by its edge).
-static struct { float x, y; uint64_t frame; } g_proj_put[16];
+// parked past the screen's left side, in the window (cut off by its edge). And only a draw that would be on a 16:9
+// screen too, the point where the game puts it there (its x unscaled) and the draw as far from it: Mario at the top
+// of Overlook Tower 4F's stairs, by the window's right side, held the battery gauge the game parks at x 1240 - 1400
+// (480 right of the point over him, 270 past a 16:9 screen's side there) in a 21:9 window, cut off by its edge.
+static struct { float x, y, k; uint64_t frame; uint32_t lr; } g_proj_put[16];  // (lr: who projected it)
 static _Atomic unsigned g_proj_next;
 bool game_hud_near(float x0, float x1, float y0, float y1) {
     extern uint64_t renderer_present_count(void);
     uint64_t now = renderer_present_count();
+    static int log = -1;  // (test) LARECOMP_LOG_HUD_NEAR=1: what kept 2D past the side in view (the first 80; =right:
+    static bool right;    // past the right side only)
+    if (log < 0) log = getenv("LARECOMP_LOG_HUD_NEAR") ? 80 : 0, right = log && !strcmp(getenv("LARECOMP_LOG_HUD_NEAR"), "right");
+    bool say = log > 0 && (!right || x0 > 0);
     bool battle = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8) & 0x40;  // (the pause flags)
-    for (int i = 0; i < 16 && !battle; i++)
-        if (g_proj_put[i].frame + 3 >= now && x1 >= g_proj_put[i].x - 500 && x0 <= g_proj_put[i].x + 500 &&
-            y1 >= g_proj_put[i].y - 450 && y0 <= g_proj_put[i].y + 450)
+    for (int i = 0; i < 16 && !battle; i++) {
+        float px = g_proj_put[i].x, p16 = px / g_proj_put[i].k;  // (the point as the game puts it on a 16:9 screen)
+        if (p16 + (x0 - px) >= 960 || p16 + (x1 - px) <= -960) continue;  // (off a 16:9 screen there too)
+        if (g_proj_put[i].frame + 3 >= now && x1 >= px - 500 && x0 <= px + 500 &&
+            y1 >= g_proj_put[i].y - 450 && y0 <= g_proj_put[i].y + 450) {
+            if (say) log--, LOG("[ui] near: x %.0f .. %.0f, y %.0f .. %.0f by a projected point at %.0f, %.0f (by %x; frame %llu, now %llu)\n",
+                                    x0, x1, y0, y1, g_proj_put[i].x, g_proj_put[i].y, g_proj_put[i].lr,
+                                    (unsigned long long)g_proj_put[i].frame, (unsigned long long)now);
             return true;
+        }
+    }
     bool game_ui_menu(void);
     bool menu = game_ui_menu();
     for (int i = 0; i < 16; i++) {
         float p = g_hud_put[i].x, py0 = g_hud_put[i].y0, py1 = g_hud_put[i].y1;
         if (!isnan(py0) && (y1 < py0 || y0 > py1)) continue;
         if (menu && g_hud_put[i].field) continue;  // (the field's guide and area name: not over a menu)
-        if (p < 0 && x1 >= p - 100 && x0 <= p + 450) return true;
-        if (p > 0 && x0 <= p + 100 && x1 >= p - 450) return true;
+        if ((p < 0 && x1 >= p - 100 && x0 <= p + 450) || (p > 0 && x0 <= p + 100 && x1 >= p - 450)) {
+            if (say) log--, LOG("[ui] near: x %.0f .. %.0f, y %.0f .. %.0f by HUD put %d at x %.0f, y %.0f .. %.0f%s\n",
+                                    x0, x1, y0, y1, i, p, py0, py1, g_hud_put[i].field ? " (field)" : "");
+            return true;
+        }
     }
     return false;
 }
@@ -940,7 +1157,8 @@ void rt_proj_out_entered(uint64_t ret, uint64_t out_addr) {
     out[0] = (float)(out[0] * k);
     extern uint64_t renderer_present_count(void);  // (where: game_hud_near)
     unsigned j = g_proj_next++ % 16;
-    g_proj_put[j].x = out[0] * 960, g_proj_put[j].y = out[1] * 540, g_proj_put[j].frame = renderer_present_count();
+    g_proj_put[j].x = out[0] * 960, g_proj_put[j].y = out[1] * 540, g_proj_put[j].k = (float)k, g_proj_put[j].lr = lr;
+    g_proj_put[j].frame = renderer_present_count();
 }
 
 // Reboot: the UI cameras are made again

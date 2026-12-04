@@ -244,6 +244,13 @@ static _Atomic int flick_button;  // (a Switch button: BTN_*)
 void input_press_button(int btn) { flick_button = btn, flick_from = sampling + 1, flick_to = sampling + 6; }
 static bool back_pending;  // (it's held, and nothing else was pressed since)
 
+// Whether the mouse's buttons and wheel go to the game now (their bindings): in play, or anywhere when the game's
+// menus don't take the mouse (runtime/hle/menumouse.c; TTYD's) - glyphs.c shows the mouse's icons by this too
+bool input_mouse_to_game(void) {
+    extern bool menumouse_active(void);
+    return game_in_play() || !menumouse_active();
+}
+
 static void menu_pointer_at(SDL_WindowID wid, float x, float y) {
     SDL_Window *w = SDL_GetWindowFromID(wid);
     int ww = 0, wh = 0;
@@ -641,13 +648,16 @@ void input_handle_event(const SDL_Event *e) {
             menu_pointer_at(e->button.windowID, e->button.x, e->button.y);
             menu_clicks++;
         }
-        if (e->button.button >= 1 && e->button.button <= 5 && (e->type == SDL_EVENT_MOUSE_BUTTON_UP || game_in_play())) {
+        // a button is its binding in play - and everywhere when the game's menus don't take the mouse (TTYD: its
+        // ZL / ZR, the right and left buttons by default, did nothing at all, its play not being known yet)
+        if (e->button.button >= 1 && e->button.button <= 5 &&
+            (e->type == SDL_EVENT_MOUSE_BUTTON_UP || input_mouse_to_game())) {
             keys_down[BIND_MOUSE_LEFT + e->button.button - 1] = e->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
             recompute_keyboard();
         }
         break;
     case SDL_EVENT_MOUSE_WHEEL:
-        if (e->wheel.y != 0 && game_in_play()) {
+        if (e->wheel.y != 0 && input_mouse_to_game()) {
             wheel_frames[e->wheel.y < 0] = 4;
             keys_down[e->wheel.y > 0 ? BIND_WHEEL_UP : BIND_WHEEL_DOWN] = 1;
             recompute_keyboard();
@@ -691,6 +701,8 @@ static _Atomic int32_t script_lx, script_ly, script_rx, script_ry;
 //   at frame, up `frames` later): they reach menus and the on-screen keyboard first, as a player's would.
 // "frame:shot:<name>" saves the window (game + menus) to build/<name>.png.
 // "frame:mouse:<dx>/<dy>:frames" moves the mouse that many counts each frame (mouse aim; "key:Mouse Left" clicks).
+// "frame:mbutton:<left|right|middle>:frames" holds a mouse button as real events (down at frame, up `frames` later):
+//   the way a player's click reaches the game (input.c's event handling), unlike "key:Mouse Left".
 // "frame:point:<x>/<y>" / "frame:click:<x>/<y>" put the pointer there (fractions of the window) / click there, as
 //   real events (the game's menus with the mouse: runtime/hle/menumouse.c).
 // LARECOMP_BIND_TEST="frame:pad|key:<input>:<host>,..." starts a rebind capture of <input> (bind_* name: a, zl,
@@ -740,6 +752,14 @@ static void test_push(uint64_t frame, unsigned long start, unsigned long len, co
             e.type = SDL_EVENT_MOUSE_BUTTON_UP, e.button.down = false;
             SDL_PushEvent(&e);
         }
+        return;
+    }
+    if (!strcmp(dev, "mbutton")) {
+        if (frame != start && frame != start + len) return;
+        e.type = frame == start ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        e.button.which = TEST_DEVICE, e.button.down = frame == start, e.button.clicks = 1;
+        e.button.button = !strcmp(arg, "right") ? SDL_BUTTON_RIGHT : !strcmp(arg, "middle") ? SDL_BUTTON_MIDDLE : SDL_BUTTON_LEFT;
+        SDL_PushEvent(&e);
         return;
     }
     if (!strcmp(dev, "sdlpad")) {
@@ -792,7 +812,7 @@ static void host_test_frame(uint64_t frame) {
             char dev[8] = "", name[400] = "";
             if (sscanf(tok, "%lu:%7[a-z]:%399[^:]:%lu", &start, dev, name, &len) < 3) continue;
             if (!strcmp(dev, "type") || !strcmp(dev, "sdlpad") || !strcmp(dev, "sdlkey") || !strcmp(dev, "shot") ||
-                !strcmp(dev, "point") || !strcmp(dev, "click")) {
+                !strcmp(dev, "point") || !strcmp(dev, "click") || !strcmp(dev, "mbutton")) {
                 test_push(frame, start, len, dev, name);
                 continue;
             }

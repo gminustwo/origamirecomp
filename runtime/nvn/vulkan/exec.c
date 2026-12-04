@@ -6022,8 +6022,16 @@ static void draw_(CmdRec *r, bool indexed) {
             game_hud_learn(ux0, ux1, uy0, uy1, m[3], m[7]);
         }
         bool past = sides && ext && (((sides & 2) && ux0 >= 930) || ((sides & 1) && ux1 <= -930));
-        if (past && !game_hud_near(ux0, ux1, uy0, uy1)) {
-            if (g_debug_frame) LOG("[draw]   wide: past the 16:9 screen's side (x %.0f .. %.0f): not drawn\n", ux0, ux1);
+        // The battery gauge's dock (romfs ui/BatteryGauge, the low-battery alert: parked at x 1320 and 1360, y 260 - its
+        // parts within x 1225 .. 1440, y 212 .. 308 - while the console is docked, as this port always is): out of view
+        // on a 16:9 screen, and so in the window whatever else is near (a balloon's point over Mario at the top of
+        // Overlook Tower 4F's stairs held it at 21:9, the timer's room, put out to x 1730, at 32:9: cut off by the
+        // window's edge, or whole)
+        bool dock = ext && ux0 >= 1200 && ux1 <= 1460 && uy0 >= 200 && uy1 <= 320 &&
+                    fabsf(((const float *)(uintptr_t)st.ubuf[0][7].addr)[7] - 260) < 1;
+        if (dock || (past && !game_hud_near(ux0, ux1, uy0, uy1))) {
+            if (g_debug_frame) LOG("[draw]   wide: past the 16:9 screen's side (x %.0f .. %.0f)%s: not drawn\n", ux0, ux1,
+                                   dock ? ", the battery gauge's dock" : "");
             return;
         }
         if (past && g_debug_frame)
@@ -6043,9 +6051,10 @@ static void draw_(CmdRec *r, bool indexed) {
             (on == 2 || (ux0 >= b[0] && ux1 <= b[1] && uy0 >= b[2] && uy1 <= b[3]))) {
             const float *m = (const float *)(uintptr_t)st.ubuf[0][7].addr;
             left -= on == 1;
-            LOG("[uidraw] x %.1f .. %.1f, y %.1f .. %.1f; m %.3f %.3f %.3f %.3f / %.3f %.3f %.3f %.3f; kind %d%s, %u verts\n",
+            extern int game_ui_hide_parked(void);
+            LOG("[uidraw] x %.1f .. %.1f, y %.1f .. %.1f; m %.3f %.3f %.3f %.3f / %.3f %.3f %.3f %.3f; kind %d%s%s, sides %d, %u verts\n",
                 ux0, ux1, uy0, uy1, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], g_ui_kind,
-                menu_clip ? ", menu clip" : "", (unsigned)r->x[2]);
+                menu_clip ? ", menu clip" : "", boxed ? ", boxed" : "", game_ui_hide_parked(), (unsigned)r->x[2]);
         }
     }
 

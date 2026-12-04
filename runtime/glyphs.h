@@ -17,9 +17,20 @@ void glyphs_frame(void);
 int glyphs_current(void);
 
 // runtime/nvn/vulkan/textures.c, as a texture's level 0 is uploaded (lin: its texels as linear blocks):
-// one of the game's prompt icons (an id: a 36 x 36 button, or a 128 x 36 image of two), or -1
+// one of the game's prompt icons (an id: a 36 x 36 button, a 128 x 36 image of two, or one of Origami King's button
+// pictures), or -1
 int glyph_match(uint32_t w, uint32_t h, uint32_t format, uint32_t levels, const uint8_t *lin, uint64_t size);
+// whether a texture that size and format might be one of those pictures (its level 0 filled before glyph_match reads it)
+bool glyph_candidate(uint32_t w, uint32_t h, uint32_t format);
 // that icon redrawn in place for the controller in use (false: the game's own stays)
 bool glyph_redraw(int id, uint8_t *lin, uint32_t w, uint32_t h);
+// a smaller level (lv >= 1) of a picture redrawn at level 0, made again from it (nothing if level 0 wasn't redrawn)
+void glyph_redraw_level(int id, uint32_t lv, uint8_t *lin, uint32_t w, uint32_t h);
 // changes whenever the icons to show do: an icon uploaded at an older one is uploaded again
 uint32_t glyph_generation(void);
+
+// The game's fonts with button glyphs (TTYD's text sets its buttons as characters of its button font): as a texture
+// is uploaded (base: its texels in guest memory), whether it's a font's glyph sheets -> an id (-1: not one) ...
+int glyph_font_match(const uint8_t *base, uint32_t w, uint32_t h, uint32_t format, uint32_t layers);
+// ... and a sheet of it (layer), as linear BC4 blocks: its button glyphs redrawn for the controller in use
+void glyph_font_redraw(int id, uint32_t layer, uint8_t *lin, uint32_t w, uint32_t h);

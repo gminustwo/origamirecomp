@@ -219,6 +219,80 @@ def _whole_step_arg(gen, a):
 for _a in WHOLE_STEP_ARGS:
     PATCHES[_a] = _whole_step_arg
 
+# Scripts' frames above 30 FPS (runtime/hle/game.c rt_script_next_frame): the AngelScript natives as the game
+# registers them (main's tables of declaration + function: e.g. "void next_frame()" at 0x7000afd897 for 0x70005c5db0).
+# next_frame() (0x70005c5db0) takes its script thread's clock's step - `ldr s8, [x8]`, the thread in x22 - and goes on
+# next frame if it's more than 0, or is asked again next frame (`mov w1, #2` / `mov w1, wzr` to the context's +0x1b8):
+# the step goes through rt_script_next_frame, which gives 0 until one 30 FPS frame's time has passed for scripts that
+# count frames.
+SCRIPT_NEXT_FRAME = 0x70005c5e5c
+
+
+def _script_next_frame(gen, a):
+    assert gen.word(a) == 0xbd400108, f'{a:#x}: not ldr s8, [x8]'
+    return ('{ extern uint32_t rt_script_next_frame(uint64_t, uint32_t); '
+            'c->v[8] = rt_script_next_frame(c->x[22], LD32(c->x[8])); }')
+
+
+PATCHES[SCRIPT_NEXT_FRAME] = _script_next_frame
+
+# The scripts' pad natives (IsTrigA..., IsRepeat..., IsRelease... - two sets, 0x70003a4ec0..0x70003a93e0 and
+# 0x70007b6ed0..0x70007bd3d0): each loads the pad ([main + 0x184a010]) and one byte or word of its repeat / trigger /
+# release words (+0xc / +0x10 / +0x14, or +0x32c / +0x330 / +0x334) - `adrp x8, ...; ldr x8, [x8, #0x10]; ldr(b) w8,
+# [x8, #off]`, the script thread in x20 (`ldr x20, [x19, #0x220]` on the way). That load goes through rt_script_pad.
+# (Not IsTrigParty, 0x70007beb90: it doesn't look up its script thread.)
+SCRIPT_PAD_RANGES = ((0x70003a4ec0, 0x70003a93e0), (0x70007b6ed0, 0x70007bd3d0))
+SCRIPT_PAD_LOADS = {}
+
+
+def _script_pad(gen, a):
+    off, size = SCRIPT_PAD_LOADS[a]
+    return ('{ extern uint32_t rt_script_pad(uint64_t, uint64_t, int, uint32_t); '
+            f'uint64_t ea = c->x[8] + {off:#x}ull; '
+            f'c->x[8] = rt_script_pad(c->x[20], ea, {size}, {"LD32(ea)" if size == 4 else "LD8(ea)"}); }}')
+
+
+# The scripts' frame-time natives (get_base_frame_count 0x70005c69a0 .. get_msec_count, up to 0x70005c75c0): each
+# finds its script thread's clock (`ldr x8, [xN, #0x9b0]`, the thread in xN), which goes on as it is and tells
+# rt_script_time_read that thread read the frame's time.
+SCRIPT_TIME_RANGE = (0x70005c69a0, 0x70005c75c0)
+SCRIPT_TIME_READS = {}
+
+
+def _script_time_read(gen, a):
+    n = SCRIPT_TIME_READS[a]
+    return _own(gen, a) + f' {{ extern void rt_script_time_read(uint64_t); rt_script_time_read(c->x[{n}]); }}'
+
+
+def setup(gen):
+    """Called by gen.py with each module before it's lifted: finds the scripts' pad loads (by their three
+    instructions) and clock loads (by their one) in main's code and adds their patches."""
+    if not (gen.in_text(SCRIPT_TIME_RANGE[0]) and gen.in_text(SCRIPT_PAD_RANGES[-1][1] - 4)):
+        return  # (not main)
+    for lo, hi in SCRIPT_PAD_RANGES:
+        for a in range(lo + 8, hi, 4):
+            w, w1, w2 = gen.word(a), gen.word(a - 4), gen.word(a - 8)
+            if (w2 & 0x9f00001f) != 0x90000008 or w1 != 0xf9400908:  # adrp x8 / ldr x8, [x8, #0x10]
+                continue
+            if (w & 0xffc003ff) == 0xb9400108:  # ldr w8, [x8, #off]
+                off, size = (w >> 10 & 0xfff) * 4, 4
+            elif (w & 0xffc003ff) == 0x39400108:  # ldrb w8, [x8, #off]
+                off, size = w >> 10 & 0xfff, 1
+            else:
+                continue
+            if 0xc <= off and off + size <= 0x18 or 0x32c <= off and off + size <= 0x338:
+                assert any(gen.word(b) == 0xf9411274 for b in range(a - 0xd0, a, 4)), f'{a:#x}: no thread in x20'
+                SCRIPT_PAD_LOADS[a] = (off, size)
+                PATCHES[a] = _script_pad
+    for a in range(SCRIPT_TIME_RANGE[0], SCRIPT_TIME_RANGE[1], 4):
+        w = gen.word(a)
+        if (w & 0xfffffc1f) == 0xf9400000 | (0x9b0 // 8) << 10 | 8:  # ldr x8, [xN, #0x9b0]
+            SCRIPT_TIME_READS[a] = w >> 5 & 31
+            PATCHES[a] = _script_time_read
+    # (all of them: 3 x 20 pad natives of the first set and 3 x 27 of the second, one load each; the time natives find
+    # their clocks in 14 places)
+    assert len(SCRIPT_PAD_LOADS) == 141 and len(SCRIPT_TIME_READS) == 14, (len(SCRIPT_PAD_LOADS), len(SCRIPT_TIME_READS))
+
 # ------------------------------------------------------------ built-in mods (the Video and Gameplay tabs)
 # A built-in mod is a switch: each entry is the instruction a mod puts at that address, and the game runs it while the
 # mod's setting is on (runtime/hle/game.c rt_mod), its own instruction otherwise - no rebuild to turn one on or off.
