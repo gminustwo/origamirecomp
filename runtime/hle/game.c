@@ -906,25 +906,42 @@ void rt_ui_piece_placed(uint64_t piece) {
 // Or within reach of a point the UI was just placed over by projecting it (rt_proj_out_entered: a speech balloon over
 // someone near the window's side, past the 16:9 screen's) - not in battles: the comments from the stands aren't drawn
 // as the 2D exec.c asks about, and the points of theirs and of the battle's other balloons held the "Start Battle" tag,
-// parked past the screen's left side, in the window (cut off by its edge).
-static struct { float x, y; uint64_t frame; } g_proj_put[16];
+// parked past the screen's left side, in the window (cut off by its edge). And only a draw that would be on a 16:9
+// screen too, the point where the game puts it there (its x unscaled) and the draw as far from it: Mario at the top
+// of Overlook Tower 4F's stairs, by the window's right side, held the battery gauge the game parks at x 1240 - 1400
+// (480 right of the point over him, 270 past a 16:9 screen's side there) in a 21:9 window, cut off by its edge.
+static struct { float x, y, k; uint64_t frame; uint32_t lr; } g_proj_put[16];  // (lr: who projected it)
 static _Atomic unsigned g_proj_next;
 bool game_hud_near(float x0, float x1, float y0, float y1) {
     extern uint64_t renderer_present_count(void);
     uint64_t now = renderer_present_count();
+    static int log = -1;  // (test) LARECOMP_LOG_HUD_NEAR=1: what kept 2D past the side in view (the first 80; =right:
+    static bool right;    // past the right side only)
+    if (log < 0) log = getenv("LARECOMP_LOG_HUD_NEAR") ? 80 : 0, right = log && !strcmp(getenv("LARECOMP_LOG_HUD_NEAR"), "right");
+    bool say = log > 0 && (!right || x0 > 0);
     bool battle = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a0d8) & 0x40;  // (the pause flags)
-    for (int i = 0; i < 16 && !battle; i++)
-        if (g_proj_put[i].frame + 3 >= now && x1 >= g_proj_put[i].x - 500 && x0 <= g_proj_put[i].x + 500 &&
-            y1 >= g_proj_put[i].y - 450 && y0 <= g_proj_put[i].y + 450)
+    for (int i = 0; i < 16 && !battle; i++) {
+        float px = g_proj_put[i].x, p16 = px / g_proj_put[i].k;  // (the point as the game puts it on a 16:9 screen)
+        if (p16 + (x0 - px) >= 960 || p16 + (x1 - px) <= -960) continue;  // (off a 16:9 screen there too)
+        if (g_proj_put[i].frame + 3 >= now && x1 >= px - 500 && x0 <= px + 500 &&
+            y1 >= g_proj_put[i].y - 450 && y0 <= g_proj_put[i].y + 450) {
+            if (say) log--, LOG("[ui] near: x %.0f .. %.0f, y %.0f .. %.0f by a projected point at %.0f, %.0f (by %x; frame %llu, now %llu)\n",
+                                    x0, x1, y0, y1, g_proj_put[i].x, g_proj_put[i].y, g_proj_put[i].lr,
+                                    (unsigned long long)g_proj_put[i].frame, (unsigned long long)now);
             return true;
+        }
+    }
     bool game_ui_menu(void);
     bool menu = game_ui_menu();
     for (int i = 0; i < 16; i++) {
         float p = g_hud_put[i].x, py0 = g_hud_put[i].y0, py1 = g_hud_put[i].y1;
         if (!isnan(py0) && (y1 < py0 || y0 > py1)) continue;
         if (menu && g_hud_put[i].field) continue;  // (the field's guide and area name: not over a menu)
-        if (p < 0 && x1 >= p - 100 && x0 <= p + 450) return true;
-        if (p > 0 && x0 <= p + 100 && x1 >= p - 450) return true;
+        if ((p < 0 && x1 >= p - 100 && x0 <= p + 450) || (p > 0 && x0 <= p + 100 && x1 >= p - 450)) {
+            if (say) log--, LOG("[ui] near: x %.0f .. %.0f, y %.0f .. %.0f by HUD put %d at x %.0f, y %.0f .. %.0f%s\n",
+                                    x0, x1, y0, y1, i, p, py0, py1, g_hud_put[i].field ? " (field)" : "");
+            return true;
+        }
     }
     return false;
 }
@@ -1140,7 +1157,8 @@ void rt_proj_out_entered(uint64_t ret, uint64_t out_addr) {
     out[0] = (float)(out[0] * k);
     extern uint64_t renderer_present_count(void);  // (where: game_hud_near)
     unsigned j = g_proj_next++ % 16;
-    g_proj_put[j].x = out[0] * 960, g_proj_put[j].y = out[1] * 540, g_proj_put[j].frame = renderer_present_count();
+    g_proj_put[j].x = out[0] * 960, g_proj_put[j].y = out[1] * 540, g_proj_put[j].k = (float)k, g_proj_put[j].lr = lr;
+    g_proj_put[j].frame = renderer_present_count();
 }
 
 // Reboot: the UI cameras are made again
