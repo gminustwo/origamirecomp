@@ -5,8 +5,8 @@
 // them of the replies, and they can add screenshots to it. The sign-in is kept in memory only, until OrigamiRecomp
 // closes: nothing of it is written anywhere (the log doesn't name the account either).
 //
-// A report always carries its log, so a bug report sent from here can't come without one: the log chosen (this run's
-// origamirecomp.log or the run before's origamirecomp.previous.log) goes up first, as a secret gist on the player's
+// A report always carries its log, so a bug report sent from here can't come without one: the log chosen (one of the
+// session logs in user/logs: this session's, or an earlier one's - report_logs) goes up first, as a secret gist on the player's
 // account, and only then the issue, laid out as the Bug report form lays one out, linking it (the repository's log
 // triage reads it from there: tools/log_triage.py). If the issue can't be made, the gist is deleted again. In the log
 // sent, the home folder is written ~ (%USERPROFILE% on Windows), so the account's name on this computer isn't in it.
@@ -21,6 +21,7 @@
 #include "report.h"
 
 #include <SDL3/SDL.h>
+#include <dirent.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -41,7 +42,7 @@
 #include "update.h"
 
 #ifndef REPORT_CLIENT_ID
-#define REPORT_CLIENT_ID "Iv23liCxs7FQV9jAtvsd"  // (empty: the tab offers the form on GitHub instead)
+#define REPORT_CLIENT_ID "Iv23limjMEyNlhpzcfOv"  // (GitHub App "OrigamiRecomp bug reports"; empty: the tab offers the form on GitHub instead)
 #endif
 #define REPORT_REPO "gminustwo/origamirecomp"
 #define LOG_MAX (10 * 1024 * 1024)  // a log sent: at most this much (a bigger one: its start and its end)
@@ -413,36 +414,49 @@ void report_sent_done(void) {
 }
 
 // ------------------------------------------------------------------ the logs
-int report_logs(ReportLog out[2]) {
+static int name_newest_first(const void *a, const void *b) { return strcmp(((const ReportLog *)b)->name, ((const ReportLog *)a)->name); }
+
+int report_logs(ReportLog out[REPORT_MAX_LOGS]) {
     const char *cur = plat_log_path();
     char dir[1024];
-    if (cur && *cur) {
+    if (cur && *cur) {  // (this session's folder)
         snprintf(dir, sizeof dir, "%s", cur);
         char *s = strrchr(dir, '/'), *b = strrchr(dir, '\\');
         if (b > s) s = b;
         if (s) *s = 0;
-    } else {  // (what this run prints goes elsewhere: the logs of earlier runs, where they're written)
-#ifdef _WIN32
-        if (!plat_exe_path(dir, sizeof dir)) return 0;
-        char *s = strrchr(dir, '\\'), *f = strrchr(dir, '/');
-        if (f > s) s = f;
-        if (s) *s = 0;
-#else
-        snprintf(dir, sizeof dir, "%s", rt_data_root());
-#endif
+    } else {  // (what this session prints goes elsewhere: the earlier sessions' logs, where they're written)
+        snprintf(dir, sizeof dir, "%s/user/logs", rt_data_root());
     }
-    static const char *const names[2] = {"origamirecomp.log", "origamirecomp.previous.log"};
+    // every origamirecomp_<date>_<time>.log there; the names sort by when their sessions started
+    static ReportLog all[64];
     int n = 0;
-    for (int i = 0; i < 2; i++) {
-        ReportLog *l = &out[n];
-        snprintf(l->path, sizeof l->path, "%s/%s", dir, names[i]);
+    DIR *d = opendir(dir);
+    for (struct dirent *e; d && (e = readdir(d)) && n < 64;) {
+        size_t l = strlen(e->d_name);
+        if (strncmp(e->d_name, "origamirecomp_", 14) || l < 18 || l >= sizeof all[0].name || strcmp(e->d_name + l - 4, ".log"))
+            continue;
+        ReportLog *r = &all[n];
+        memset(r, 0, sizeof *r);
+        snprintf(r->path, sizeof r->path, "%s/%s", dir, e->d_name);
         struct stat st;
-        if (stat(l->path, &st) != 0 || st.st_size <= 0) continue;
-        snprintf(l->name, sizeof l->name, "%s", names[i]);
-        l->this_run = i == 0 && cur && *cur;
-        l->size = st.st_size, l->modified = st.st_mtime;
+        if (stat(r->path, &st) != 0 || st.st_size <= 0) continue;
+        snprintf(r->name, sizeof r->name, "%s", e->d_name);
+        r->size = st.st_size, r->modified = st.st_mtime;
+        if (cur && *cur) {
+            const char *cs = strrchr(cur, '/'), *cb = strrchr(cur, '\\');
+            const char *cn = cb > cs ? cb + 1 : cs ? cs + 1 : cur;
+            r->this_run = !strcmp(cn, e->d_name);
+        }
+        int y, mo, dd, h, mi;  // ("origamirecomp_2026-12-04_09-56-39.log" -> "Dec 04, 09:56")
+        static const char *const mon[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        if (sscanf(e->d_name + 14, "%d-%d-%d_%d-%d", &y, &mo, &dd, &h, &mi) == 5 && mo >= 1 && mo <= 12)
+            snprintf(r->started, sizeof r->started, "%s %02d, %02d:%02d", mon[mo - 1], dd, h, mi);
         n++;
     }
+    if (d) closedir(d);
+    qsort(all, n, sizeof *all, name_newest_first);
+    if (n > REPORT_MAX_LOGS) n = REPORT_MAX_LOGS;
+    memcpy(out, all, sizeof *all * n);
     return n;
 }
 
@@ -469,7 +483,7 @@ const char *report_platform(void) {  // (the Bug report form's Platform options,
 #if defined(__aarch64__)
     return "Linux, ARM64 (the AppImage)";
 #else
-    return "Linux desktop, x86_64 (the AppImage)";
+    return "Linux desktop (the AppImage)";
 #endif
 #endif
 }
@@ -622,14 +636,14 @@ static void *send_thread(void *arg) {
     str_cat(&body, f->what);
     str_cat(&body, "\n\n### Where, and how to make it happen\n\n");
     str_cat(&body, f->where);
-    str_printf(&body, "\n\n### Log (required)\n\n[%s](%s) - %s, %.0f KB, sent from OrigamiRecomp ([its gist](%s); the home "
-               "folder is written as ~ or %%USERPROFILE%% in it)\n\n### Your setup\n\n", name, raw_url, f->log_label,
+    str_printf(&body, "\n\n### Session log (required)\n\n[%s](%s) - %s, %.0f KB, sent from OrigamiRecomp ([its gist](%s); "
+               "the home folder is written as ~ or %%USERPROFILE%% in it)\n\n### Your setup\n\n", name, raw_url, f->log_label,
                (double)((sent_bytes + 1023) / 1024), gist_url);
     str_cat(&body, f->setup[0] ? f->setup : "_No response_");
-    str_printf(&body, "\n\n### Screenshots, video or a capture\n\n_No response_\n\n### Before you send it\n\n"
-               "- [X] I'm playing my own copy of Paper Mario: The Origami King for Nintendo Switch, version 1.0.1\n"
-               "- [X] The log I attached is from the run where the problem happened, not from a later start of "
-               "OrigamiRecomp (if I started it again since, I attached origamirecomp.previous.log)\n"
+    str_printf(&body, "\n\n### Screenshots or video\n\n_No response_\n\n### Before you send it\n\n"
+               "- [X] I set OrigamiRecomp up from my own copy of Paper Mario: The Origami King with its version 1.0.1 update\n"
+               "- [X] The log I attached is from the play session where the problem happened, not from a later start of "
+               "OrigamiRecomp (I checked its date and time)\n"
                "- [%c] I looked at the open issues, and this one isn't there yet\n\n"
                "<sub>Sent from OrigamiRecomp's Report a bug tab.</sub>\n", f->checked_issues ? 'X' : ' ');
     Str issue = {0};

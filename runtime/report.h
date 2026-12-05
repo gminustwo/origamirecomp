@@ -30,16 +30,18 @@ typedef struct {
     char error[400];         // the last failure, "" if none (stays until the next attempt)
 } ReportState;
 
-// The logs that can be sent: this run's (origamirecomp.log, while OrigamiRecomp writes it) and the run before's
-// (origamirecomp.previous.log), those of them that are there
+// The logs that can be sent: the session logs in user/logs (runtime/log.c: one per play session,
+// origamirecomp_<date>_<time>.log, the newest 10 kept), newest first - this session's among them while it writes one
+#define REPORT_MAX_LOGS 10
 typedef struct {
     char path[1024];
-    char name[64];           // "origamirecomp.log"
-    bool this_run;           // the log this run writes
+    char name[64];           // "origamirecomp_2026-12-04_09-56-39.log"
+    char started[32];        // when its session started, from its name: "Dec 04, 09:56"
+    bool this_run;           // the log this session writes
     int64_t size;            // bytes
-    int64_t modified;        // time(NULL) seconds: when it was last written (the run before's: about when it ended)
+    int64_t modified;        // time(NULL) seconds: when it was last written (an earlier session's: about when it ended)
 } ReportLog;
-int report_logs(ReportLog out[2]);
+int report_logs(ReportLog out[REPORT_MAX_LOGS]);
 
 typedef struct {
     char title[256];
