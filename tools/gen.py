@@ -537,7 +537,7 @@ class Module:
         return out
 
 
-from patches import PATCHES, VARIANTS, setup as patches_setup
+from patches import PATCHES, VARIANTS, LIGHT_BUILD, LIGHT_MARK, setup as patches_setup
 
 
 def write_if_changed(path, text):
@@ -668,17 +668,19 @@ def main():
                 r = getattr(m, '_refs', set())
                 m._refs = set()
             n = sum(len(l) + 1 for l in lines)
-            if n > args.big_fn and fns:  # (a big function gets a file of its own: they compile in parallel)
+            alone = n > args.big_fn or a in LIGHT_BUILD  # (a big function gets a file of its own: they compile in
+            if alone and fns:                            # parallel; a light-build one too: patches.py LIGHT_BUILD)
                 pending = (a, lines, r)
                 break
             body += lines
             size += n
             fns.append(a)
             refs |= r
-            if n > args.big_fn:
+            if alone:
                 break
         path = os.path.join(args.outdir, f'{args.name}_{nchunks:03d}.c')
-        text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
+        text = [LIGHT_MARK] if LIGHT_BUILD & set(fns) else []  # (first line: runtime/gamebuild.c, the Makefile)
+        text += ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
         text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
         text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
         text += ['\n'.join(body), '\n']

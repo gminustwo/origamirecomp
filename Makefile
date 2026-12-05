@@ -207,9 +207,11 @@ FORCE:
 
 all: $(EXE) $(if $(GEN_SRC),$(GAMELIB))
 
+# (a chunk marked on its first line - tools/patches.py LIGHT_BUILD - without the optimizer's IR passes, as the setup
+# builds it: runtime/gamebuild.c)
 $(B)/obj/%.o: $(GEN)/%.c runtime/cpu.h
 	@mkdir -p $(dir $@)
-	@$(CC) $(GENFLAGS) -c $< -o $@
+	@$(CC) $(GENFLAGS) $$(head -c 19 $< | grep -q '^// gamebuild: light' && echo -Xclang -disable-llvm-passes) -c $< -o $@
 
 $(B)/obj/tools/gamelib_entry.o: tools/gamelib_entry.c $(GAMELIB_SRCS)
 	@mkdir -p $(dir $@)

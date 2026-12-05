@@ -293,6 +293,22 @@ def setup(gen):
     # their clocks in 14 places)
     assert len(SCRIPT_PAD_LOADS) == 141 and len(SCRIPT_TIME_READS) == 14, (len(SCRIPT_PAD_LOADS), len(SCRIPT_TIME_READS))
 
+# ------------------------------------------------------------ functions built without the optimizer's IR passes
+# Game functions whose chunk the setup (runtime/gamebuild.c) and the Makefile compile with `-Xclang
+# -disable-llvm-passes` (still -O1's code generation): LLVM's loop passes spend minutes on them. gen.py gives each a
+# file of its own, marked on its first line (LIGHT_MARK), so nothing else loses its optimizations.
+# Each took minutes in a full build where every other chunk took seconds (the whole rest of the game code: about 2
+# min) - with the Makefile's clang -O1 on Windows, and about twice as long with the setup's zig cc on Linux:
+#   0x7000546560  7750 lines  ~8 min (Linux ~17): 60% LoopLoadElimination, 18% LICM, the rest loop clean-up
+#                             (-ftime-report); 7 s (Linux 10 s) this way
+#   0x7000460870  8094 lines  ~5 min
+#   0x700027f120  8854 lines  ~4.5 min (Linux 10+)
+#   0x70061d46f0  7710 lines  ~3.5 min (sdk)
+# All rarely run (LARECOMP_FNPROF, 2026-12-05): in 20 s of play on Overlook Tower 4F 14, 0, 66 and 0 of 172 million
+# function entries; in 23 s of a battle 0, 0, 6 and 0 of 198 million.
+LIGHT_BUILD = {0x7000546560, 0x7000460870, 0x700027f120, 0x70061d46f0}
+LIGHT_MARK = '// gamebuild: light (tools/patches.py LIGHT_BUILD)\n'
+
 # ------------------------------------------------------------ built-in mods (the Video and Gameplay tabs)
 # A built-in mod is a switch: each entry is the instruction a mod puts at that address, and the game runs it while the
 # mod's setting is on (runtime/hle/game.c rt_mod), its own instruction otherwise - no rebuild to turn one on or off.
