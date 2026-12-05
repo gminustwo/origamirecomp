@@ -209,6 +209,7 @@ typedef struct {
     char src[1100], obj[1100], log[1100];
     unsigned long long bytes;
     int tries;  // compiles started again after a failure
+    bool light;  // compiled without the optimizer's IR passes (its first line says so: tools/patches.py LIGHT_BUILD)
 } Unit;
 
 typedef struct {
@@ -228,6 +229,15 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
     u->tries = 0;
     struct stat st;
     u->bytes = stat(src, &st) == 0 ? (unsigned long long)st.st_size : 0;
+    // A chunk the generator marked on its first line: one game function LLVM's loop passes spend minutes on (17 of
+    // the setup's 19 minutes on Linux, for one function of Origami King's), built with -O1's code generation alone
+    u->light = false;
+    FILE *f = fopen(src, "rb");
+    if (f) {
+        char line[64] = "";
+        if (fgets(line, sizeof line, f)) u->light = !strncmp(line, "// gamebuild: light", 19);
+        fclose(f);
+    }
 }
 
 int gamebuild_x86_level(void) {
@@ -282,6 +292,7 @@ static PlatProc start_compile(const Tools *t, const Unit *u) {
     snprintf(inc, sizeof inc, "-I%s", t->inc);
     add(&a, inc);
     add(&a, "-DGAMELIB_ID=\"" GAMELIB_ID "\"");
+    if (u->light) add(&a, "-Xclang"), add(&a, "-disable-llvm-passes");
     add(&a, "-c");
     static int flaky = -1;  // (test) LARECOMP_GAMEBUILD_FLAKY=1: each file's first compile fails (the retry)
     if (flaky < 0) flaky = getenv("LARECOMP_GAMEBUILD_FLAKY") != NULL;
