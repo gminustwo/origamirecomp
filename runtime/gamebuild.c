@@ -256,6 +256,13 @@ static void add_cflags(Args *a, const Tools *t) {
     for (char *f = strtok(buf, " "); f; f = strtok(NULL, " ")) {
         static char v2[] = "-march=x86-64-v2";
         if (!strcmp(f, "-march=x86-64-v3") && gamebuild_x86_level() == 2) f = v2;
+        // (zig cc turns -O1 into clang's -O2 - its "release" mode -, which the game code is never built with
+        // otherwise (the Makefile's clang: -O1) and which spent minutes more on big functions: clang's own -O1 after
+        // it, the last one counting)
+        if (t->zig && !strcmp(f, "-O1")) {
+            add(a, f), add(a, "-Xclang"), add(a, "-O1");
+            continue;
+        }
         if (t->zig && !strncmp(f, "-march=", 7)) {
             char cpu[128];
             snprintf(cpu, sizeof cpu, "-mcpu=%s", f + 7);
