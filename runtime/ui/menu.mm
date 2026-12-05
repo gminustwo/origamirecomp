@@ -1476,16 +1476,21 @@ static void tab_report(bool in_game) {
         report_setup_text(f.setup, sizeof f.setup);
         setup_filled = true;
         if (shot_test) {  // (test: a page filled in, for a screenshot)
-            snprintf(f.title, sizeof f.title, "The game froze when the door to the Ruined Courtyard opened");
-            snprintf(f.what, sizeof f.what, "The picture stopped for about five seconds and the sound stuttered.");
-            snprintf(f.where, sizeof f.where, "Phendrana Drifts, Ruined Courtyard, the door from the Ruins Entryway. Every time.");
+            snprintf(f.title, sizeof f.title, "The ladder never comes down on Overlook Tower 3F at 60 fps");
+            snprintf(f.what, sizeof f.what, "After hammering the switch the ladder stayed half lowered, so I couldn't go up.");
+            snprintf(f.where, sizeof f.where, "Overlook Tower 3F, the ladder switch on the terrace. Every time at 60 fps, not at 30.");
         }
     }
     ReportState rs;
     report_state(&rs);
-    ReportLog logs[2];
+    ReportLog logs[REPORT_MAX_LOGS];
     int nlogs = report_logs(logs);
-    if (log_sel < 0 || log_sel >= nlogs) log_sel = !in_game && nlogs > 1 ? 1 : 0;  // (the start screen: the run before)
+    if (log_sel < 0 || log_sel >= nlogs) {  // (in the game: this session's; on the start screen: the session before)
+        log_sel = 0;
+        if (!in_game)
+            for (int i = 0; i < nlogs; i++)
+                if (!logs[i].this_run) { log_sel = i; break; }
+    }
     // the code shown: GitHub's page opens; on the start screen the code goes on the clipboard too, to paste there (SDL's
     // clipboard is the main thread's: the in-game menu is drawn on the render thread)
     static bool clipped;
@@ -1504,10 +1509,10 @@ static void tab_report(bool in_game) {
         opt_text(label, buf, cap, "Not filled in", d.c_str());
     };
     text_row("Title", f.title, sizeof f.title, "The issue's title: a few words on what went wrong, e.g. \"Freeze when the "
-             "Ruined Courtyard's door opens\". One problem per report, please.");
+             "battle ring opens\". One problem per report, please.");
     text_row("What happened", f.what, sizeof f.what, "What you saw or heard, and what you expected instead.");
-    text_row("Where and how", f.where, sizeof f.where, "Where, and how to make it happen: the room (the map names it) or the "
-             "menu, cutscene or start screen, and the moment. Does it happen every time? The steps to get there help a lot.");
+    text_row("Where and how", f.where, sizeof f.where, "Where, and how to make it happen: the area (the banner names it when you "
+             "enter) or the menu, battle, cutscene or start screen, and the moment. Does it happen every time? The steps to get there help a lot.");
     text_row("Your setup", f.setup, sizeof f.setup, "Filled in from what OrigamiRecomp knows: your controller, whether you "
              "started it from Steam, your display, the frame rate, HDR, the upscaler, mods and your graphics card. Add your "
              "CPU, the aspect ratio you play at, or anything else that may matter.");
@@ -1517,16 +1522,16 @@ static void tab_report(bool in_game) {
         char label[160], desc[600];
         long long kb = (logs[i].size + 1023) / 1024;  // (a few bytes: 1 KB, not 0)
         if (logs[i].this_run)
-            snprintf(label, sizeof label, "This run's log  (%lld KB)", kb);
+            snprintf(label, sizeof label, "This session's log  (%lld KB)", kb);
         else
-            snprintf(label, sizeof label, "%s  (%s, %lld KB)", i == 0 ? "An earlier run's log" : "The run before's log",
-                     when_text(logs[i].modified).c_str(), kb);
-        std::string which = logs[i].this_run ? "the log of the run you're in now"
+            snprintf(label, sizeof label, "Session of %s  (%lld KB)",
+                     logs[i].started[0] ? logs[i].started : when_text(logs[i].modified).c_str(), kb);
+        std::string which = logs[i].this_run ? "the log of the session you're in now"
                                              : "last written " + when_text(logs[i].modified);
-        snprintf(desc, sizeof desc, "%s - %s. Send the log of the run where the problem happened: each start of "
-                 "OrigamiRecomp renames the last log to origamirecomp.previous.log and begins a new one, so after a crash or "
-                 "a freeze it's the run before's. It's sent along with the report, always, with your home folder written "
-                 "as ~ in it.", logs[i].name, which.c_str());
+        snprintf(desc, sizeof desc, "%s - %s. Send the log of the session where the problem happened: every start of "
+                 "OrigamiRecomp writes a new log, named by the date and time it started, and the newest 10 are kept - "
+                 "after a crash or a freeze, pick the session it happened in. It's sent along with the report, always, "
+                 "with your home folder written as ~ in it.", logs[i].name, which.c_str());
         if (opt_radio(label, log_sel == i, desc)) log_sel = i;
     }
     if (!nlogs) {
@@ -1539,11 +1544,11 @@ static void tab_report(bool in_game) {
     }
 
     opt_section("Before you send it");
-    if (opt_check("My own copy of the game, v1.0.1", own_copy, "", "I'm playing my own copy of Paper Mario: "
-                  "The Origami King for Nintendo Switch, version 1.0.1."))
+    if (opt_check("My own copy of the game, v1.0.1", own_copy, "", "I set OrigamiRecomp up from my own copy of Paper "
+                  "Mario: The Origami King with its version 1.0.1 update."))
         own_copy = !own_copy;
-    if (opt_check("The log is from the problem's run", log_ok, "", "The log chosen above is from the run where the "
-                  "problem happened, not from a later start of OrigamiRecomp."))
+    if (opt_check("The log is from the problem's session", log_ok, "", "The log chosen above is from the play session "
+                  "where the problem happened, not from a later start of OrigamiRecomp."))
         log_ok = !log_ok;
     if (opt_check("I looked at the open issues", f.checked_issues, "", "This problem isn't on the open issues yet "
                   "(See the open issues, below, opens them in your browser). If it is, add to that one on GitHub instead."))
@@ -1592,8 +1597,11 @@ static void tab_report(bool in_game) {
         if (!ready) d = "Fill these in first:" + missing, opt_disable_next();
         if (opt_action("Send the report", "", d.c_str()) && ready && nlogs) {
             snprintf(f.log_path, sizeof f.log_path, "%s", logs[log_sel].path);
-            snprintf(f.log_label, sizeof f.log_label, "%s", logs[log_sel].this_run ? "the log of the run it was sent from"
-                     : log_sel == 1 ? "the log of the run before the one it was sent from" : "an earlier run's log");
+            if (logs[log_sel].this_run)
+                snprintf(f.log_label, sizeof f.log_label, "the log of the session it was sent from");
+            else
+                snprintf(f.log_label, sizeof f.log_label, "the log of the session started %s",
+                         logs[log_sel].started[0] ? logs[log_sel].started : "earlier");
             report_send(&f);
         }
         if (opt_action("Sign out", rs.login[0] ? rs.login : "", "Forgets the GitHub sign-in now (it's forgotten anyway "
