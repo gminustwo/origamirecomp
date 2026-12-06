@@ -95,6 +95,20 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
     return di.dli_sname;
 }
 
+// (no other thread's stack here: the freeze watch logs where the loop was, without one)
+PlatThread plat_thread_current(void) { return NULL; }
+int plat_thread_stack(PlatThread t, uint64_t *pcs, int max) { (void)t, (void)pcs, (void)max; return 0; }
+
+void plat_pc_name(uint64_t pc, char *buf, size_t n) {
+    Dl_info di = {0};
+    if (dladdr((void *)(uintptr_t)pc, &di) && di.dli_fname) {
+        const char *b = strrchr(di.dli_fname, '/');
+        snprintf(buf, n, "%s+%llx", b ? b + 1 : di.dli_fname, (unsigned long long)(pc - (uint64_t)(uintptr_t)di.dli_fbase));
+    } else {
+        snprintf(buf, n, "%llx", (unsigned long long)pc);
+    }
+}
+
 // ---- child processes
 extern char **environ;
 

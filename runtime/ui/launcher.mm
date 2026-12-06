@@ -58,6 +58,52 @@ void vk_imgui_texture_free(uint64_t id);
 void vk_preload_start(void);  // runtime/nvn/vulkan/exec.c: Video > Pre-load shaders
 bool vk_preload_progress(int *done, int *total);
 void vk_preload_seed_progress(int *done, int *total);  // (its first step: the shipped shader list's programs found)
+void vk_log_window_event(const SDL_Event *e, bool start_screen);  // ([window] lines)
+}
+
+// ---- freeze watch: the start screen's loop says which step it's in, and a thread logs a [stall] line when one step
+// takes over 250 ms (which step, how long, and on Windows the main thread's stack), then how long it took once it
+// goes on. A player's start screen froze for good after they minimized it, and its log said nothing (issue #1).
+static std::atomic<const char *> g_ls_step{nullptr};  // (nullptr: not on the start screen)
+static std::atomic<uint64_t> g_ls_since{0};           // when that step began (plat_now_ns)
+static void ls_step(const char *s) {
+    g_ls_since.store(plat_now_ns());  // (before the step: the watch reads the step first)
+    g_ls_step.store(s);
+}
+
+static void ls_watch_start(void) {
+    static bool started;
+    if (started) return;
+    started = true;
+    static PlatThread main_thread = plat_thread_current();
+    std::thread([] {
+        const uint64_t limit = 250000000ull;
+        int logged = 0;
+        uint64_t stuck_since = 0;  // (the start of the step reported stuck; 0: none)
+        const char *stuck_step = nullptr;
+        for (;;) {
+            plat_sleep_until_ns(plat_now_ns() + 50000000ull);
+            const char *s = g_ls_step.load();
+            uint64_t since = g_ls_since.load(), now = plat_now_ns();
+            if (stuck_since && (since != stuck_since || !s)) {
+                fprintf(stderr, "[stall] start screen went on after about %.0f ms (%s)\n", (now - stuck_since) / 1e6, stuck_step);
+                stuck_since = 0;
+            }
+            if (!s || stuck_since || since > now || now - since < limit || logged >= 20) continue;
+            stuck_since = since, stuck_step = s;
+            uint64_t pcs[32];
+            int n = plat_thread_stack(main_thread, pcs, 32);
+            std::string stack;
+            for (int i = 0; i < n; i++) {
+                char b[128];
+                plat_pc_name(pcs[i], b, sizeof b);
+                stack += i ? ", " : "; main thread: ";
+                stack += b;
+            }
+            fprintf(stderr, "[stall] start screen stuck %s for %.0f ms so far%s\n", s, (now - since) / 1e6, stack.c_str());
+            if (++logged == 20) fprintf(stderr, "[stall] (no more start screen stall lines this session)\n");
+        }
+    }).detach();
 }
 
 static const uint8_t BUILD_ID[8] = {0xe7, 0x43, 0x95, 0xf0, 0x66, 0xfd, 0x8c, 0xcb};  // Paper Mario: The Origami King v1.0.1 main
@@ -1555,7 +1601,9 @@ extern "C" void launcher_run(const char *root) {
         fprintf(stderr, "[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
         if (!status.empty()) { bg_close(); g_bg = 0; page = SETUP; }
     }
+    ls_watch_start();
     while (!play) {
+        ls_step("updating the window and the game files' state");
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
         vk_preload_start();  // (on from the start, or just turned on in Settings: starts now, once)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
@@ -1565,7 +1613,9 @@ extern "C" void launcher_run(const char *root) {
         }
         SDL_Event e;
         input_gamecube_update();  // (the GameCube layout for a GameCube controller here too: its Controls page)
+        ls_step("in the window's events (moving or resizing the window holds them up)");
         while (SDL_PollEvent(&e)) {
+            vk_log_window_event(&e, true);
             if (page == SETTINGS && bind_capture_event(&e)) continue;  // (waiting for a new binding: controls_ui.mm)
             // the keyboard's menu keys as bound (Space accepts, Left Alt goes back: menu.mm), not while typing
             if (!io.WantTextInput && menu_key_event(&e, [](ImGuiKey k, bool down, void *) { ImGui::GetIO().AddKeyEvent(k, down); }, NULL))
@@ -1574,6 +1624,7 @@ extern "C" void launcher_run(const char *root) {
             if (e.type == SDL_EVENT_QUIT) exit(0);
         }
         // extraction finished: re-check, load the background
+        ls_step("updating the window and the game files' state");
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
         pthread_mutex_unlock(&g_lock);
@@ -1591,10 +1642,13 @@ extern "C" void launcher_run(const char *root) {
             const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
             uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();
             bool on_time = next_frame > now && next_frame - now <= period;  // (else late, or the rate changed: start over)
+            ls_step("waiting for the next frame");
             if (on_time) plat_sleep_until_ns(next_frame);
             next_frame = (on_time ? next_frame : now) + period;
             static const float clear_col[4] = {0.0f, 0.02f, 0.04f, 1};
-            if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }
+            ls_step("waiting for a window image to draw in");
+            if (!vk_frame_begin(clear_col)) { SDL_Delay(16); continue; }  // (minimized: nothing drawn)
+            ls_step("drawing");
             ImGui_ImplVulkan_NewFrame();
             ImGui_ImplSDL3_NewFrame();
             // the backend (manual mode, no gamepads of its own) clears HasGamepad every frame, and ImGui then drops the
@@ -2087,7 +2141,9 @@ extern "C" void launcher_run(const char *root) {
             ImGui::Render();
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)vk_frame_cmd());
             bool shot = shot_at && ++frame == shot_at;
+            ls_step("presenting the frame");
             vk_frame_end(shot ? getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png" : NULL);
+            ls_step("drawing");
             if (shot) exit(0);
             // PLAY: the curtains close first, then the game (the frames until then keep drawing them)
             static const char *close_test = getenv("LARECOMP_LAUNCHER_CLOSE");  // (test: PLAY at that frame, with
@@ -2103,6 +2159,7 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     // play: hand the window to the game
+    g_ls_step.store(nullptr);
     settings_save();
     bg_close();
     art_free();

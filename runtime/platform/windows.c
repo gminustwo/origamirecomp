@@ -454,6 +454,60 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
     return name;
 }
 
+void plat_pc_name(uint64_t pc, char *buf, size_t n) {
+    uint64_t off = 0;
+    const char *s = plat_symbol(pc, &off);
+    uint64_t exe = (uint64_t)(uintptr_t)GetModuleHandleA(NULL);
+    if (s) snprintf(buf, n, "%s+%llx", s, (unsigned long long)off);
+    else if (pc >= exe && pc - exe < 0x10000000ull) snprintf(buf, n, "origamirecomp+%llx", (unsigned long long)(pc - exe));
+    else snprintf(buf, n, "%llx", (unsigned long long)pc);
+}
+
+// ---- another thread's stack (the start screen's freeze watch)
+PlatThread plat_thread_current(void) {
+    HANDLE h = NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h,
+                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0))
+        return NULL;
+    return h;
+}
+
+// (a stack address: committed, readable, in the same stack as the first frame's)
+static bool stack_readable(DWORD64 a, void *stack) {
+    MEMORY_BASIC_INFORMATION mi;
+    return a && VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi) && mi.State == MEM_COMMIT &&
+           !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && mi.AllocationBase == stack &&
+           a + 8 <= (DWORD64)(uintptr_t)mi.BaseAddress + mi.RegionSize;
+}
+
+// Stopped for the moment it takes to unwind (from its unwind tables: no allocation, no CRT, no lock it may be
+// holding), then resumed - names and log lines come after.
+int plat_thread_stack(PlatThread t, uint64_t *pcs, int max) {
+    HANDLE h = (HANDLE)t;
+    if (!h || max <= 0 || SuspendThread(h) == (DWORD)-1) return 0;
+    CONTEXT c = {.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER};
+    int n = 0;
+    MEMORY_BASIC_INFORMATION mi;
+    if (GetThreadContext(h, &c) && VirtualQuery((void *)(uintptr_t)c.Rsp, &mi, sizeof mi)) {
+        void *stack = mi.AllocationBase;
+        while (n < max && c.Rip && stack_readable(c.Rsp, stack)) {
+            pcs[n++] = c.Rip;
+            DWORD64 base = 0, frame = 0, sp = c.Rsp;
+            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
+            if (f) {
+                void *hd = NULL;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &hd, &frame, NULL);
+            } else {  // (a leaf function: its return address is on top of the stack)
+                c.Rip = *(DWORD64 *)(uintptr_t)c.Rsp;
+                c.Rsp += 8;
+            }
+            if (c.Rsp <= sp) break;  // (unwinding only goes up the stack)
+        }
+    }
+    ResumeThread(h);
+    return n;
+}
+
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c
 
 void plat_print_backtrace(void) {
