@@ -4,8 +4,8 @@
 [![downloads](https://img.shields.io/github/downloads/gminustwo/origamirecomp/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/origamirecomp/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
-**OrigamiRecomp** runs *Paper Mario: The Origami King* (Nintendo Switch, 2020) natively on Windows and Linux,
-including the Steam Deck. The game's code is statically recompiled.
+**OrigamiRecomp** runs *Paper Mario: The Origami King* (Nintendo Switch, 2020) natively on Windows, macOS
+(Apple Silicon) and Linux, including the Steam Deck. The game's code is statically recompiled.
 
 > [!NOTE]
 > **No game files are included.** You need your own copy of Paper Mario: The Origami King for Nintendo Switch with
@@ -47,6 +47,7 @@ including the Steam Deck. The game's code is statically recompiled.
 ## Requirements
 
 - **Windows:** Windows 10 or 11, 64-bit
+- **macOS:** a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer
 - **Linux:** a 64-bit x86 distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, Arch, SteamOS
   on the Steam Deck, ...)
 - A graphics card with a Vulkan 1.1 driver or newer
@@ -70,6 +71,20 @@ including the Steam Deck. The game's code is statically recompiled.
 Everything OrigamiRecomp writes - your saves, settings and logs (in `user`), the game files it set up - stays in its
 own folder.
 
+### macOS (Apple Silicon)
+
+1. Download `OrigamiRecomp-<version>-macOS.dmg` from
+   [Releases](https://github.com/gminustwo/origamirecomp/releases), open it and drag **OrigamiRecomp** onto
+   **Applications**.
+2. OrigamiRecomp isn't notarized by Apple, so macOS won't open it as downloaded. Open Terminal once and run
+   `xattr -dr com.apple.quarantine /Applications/OrigamiRecomp.app` (again after each update): it clears
+   the "downloaded from the internet" mark from the app and from the tools inside it that recompile the game.
+3. Open it. The start screen works as on Windows: choose the folder that holds `exefs` and `romfs`, **Set up**, then
+   **Play**.
+
+Everything it writes goes to `~/Library/Application Support/io.github.origamirecomp`. More in
+[docs/macos.md](docs/macos.md).
+
 ### Linux and Steam Deck
 
 1. Download `OrigamiRecomp-<version>-linux-x86_64.AppImage` from
@@ -85,7 +100,8 @@ your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
 ### Updating
 
 The start screen checks for a new version and offers it: **UPDATE TO ...** next to PLAY installs it in place, keeping
-your game files, saves and settings. Turn the check off in Settings > Prelaunch.
+your game files, saves and settings (on macOS it opens the download page). Turn the check off in Settings >
+Prelaunch.
 
 ### Starting from a launcher (Steam, Playnite, ...)
 
@@ -119,6 +135,7 @@ report one problem per issue. What to have at hand:
   after the problem, pick the log from the session where it happened by its date and time. Drag it into the issue.
   The logs are in the `user/logs` folder:
   - Windows: next to `origamirecomp.exe`
+  - macOS: `~/Library/Application Support/io.github.origamirecomp/user/logs`
   - Linux and Steam Deck: `~/.local/share/origamirecomp/user/logs`
 
   It notes your build, your PC and graphics card, your settings and what you change, each area you enter, the frame

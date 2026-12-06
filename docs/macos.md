@@ -1,12 +1,10 @@
 # OrigamiRecomp on macOS (Apple Silicon)
 
-Status: **builds and runs** (2026-10-25, M3 Max, macOS 27). `make app` makes `build/OrigamiRecomp.app`; started from
-Finder its start screen set up the game files from a folder with `exefs` and `romfs` (copied, data image, game code
-generated and compiled: 89 s) and Play boots the game: intro, title, the Frigate Orpheon's landing deck, HUD, pause
-menu and map, at 60 fps with the Retina display's full resolution; the frigate played by hand (about 17 minutes).
-Not tried yet: controllers, a long session, Intel Macs (not supported: the game code is built for Apple Silicon).
+Status: **builds** (v0.1.0's dmg, 2026-12-05, built on an M3 Max with macOS 27); not yet run with The Origami King
+on a Mac. The renderer and the Mac support come from PrimeRecomp, which plays on Apple Silicon. Intel Macs aren't
+supported: the game code is built for Apple Silicon.
 
-What MoltenVK needed (runtime/nvn/vulkan):
+What MoltenVK needed (runtime/nvn/vulkan, from PrimeRecomp):
 - Geometry shaders: Apple's GPUs have none. The pause map draws its rooms' fill through one (it projects each
   vertex and shades the face); on the Mac the vertex shader runs it instead (exec.c gs_emul_sources), which is exact
   for what the map draws. Geometry shaders that branch or cull (one depth-only pass so far) are still left out, as
@@ -38,8 +36,9 @@ momentarily black object; later runs use the caches (`cache/` in the data folder
 Needs: a Mac with Apple Silicon (M1 or newer) and macOS 15 or newer, and about 8 GB of free disk space.
 
 Everything the app writes lives in `~/Library/Application Support/io.github.origamirecomp`: game files (`extracted/`),
-the game code library, saves, settings (`origamirecomp.ini`), shader caches. Started from Finder the log is
-`origamirecomp.log` there (the run before is `origamirecomp.previous.log`): attach it to bug reports. "Delete game files"
+the game code library, saves, settings (`origamirecomp.ini`), shader caches. Each start writes its own log
+in `user/logs` there, named by its date and time (the newest 10 kept): attach the one from the session with the
+problem to bug reports. "Delete game files"
 on the start screen removes the copied game files again. `LARECOMP_DATA_ROOT=<dir>` uses another folder.
 
 The renderer is the same Vulkan renderer as on Windows and Linux, on MoltenVK (Vulkan on Metal, bundled), so the
