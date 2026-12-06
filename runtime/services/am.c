@@ -39,6 +39,27 @@ static uint32_t new_event(void) {
 
 #define UNHANDLED(iface) LOG("[am] %s cmd %u (unhandled, ok)\n", iface, req->cmd)
 
+// The Switch's mode (Video tab, Switch mode): handheld - the game renders its 3D at 1152 x 648 and its picture at
+// 1280 x 720 (cropped from its 1080p window texture: runtime/nvn/vulkan/device.c backend_present) - or docked.
+bool am_handheld(void) {
+    static int env = -2;
+    if (env == -2) env = getenv("LARECOMP_HANDHELD") ? atoi(getenv("LARECOMP_HANDHELD")) != 0 : -1;
+    return env >= 0 ? env : g_settings.handheld;
+}
+static bool handheld(void) { return am_handheld(); }
+
+// A change from the menu: OperationModeChanged (30) and PerformanceModeChanged (31), as a Switch sends when it's docked
+// or taken out - the game asks again (GetOperationMode / GetPerformanceMode) and remakes its targets
+void am_switch_mode_changed(void) {
+    if (!msg_event) return;  // (not started yet: it asks at boot)
+    pthread_mutex_lock(&g_klock);
+    for (uint32_t m = 30; m <= 31; m++)
+        if (msg_count < (int)(sizeof msg_queue / sizeof msg_queue[0])) msg_queue[msg_count++] = m;
+    kernel_signal(msg_event);
+    pthread_mutex_unlock(&g_klock);
+    LOG("[am] Switch mode: %s (the game is told)\n", handheld() ? "handheld" : "docked");
+}
+
 static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
@@ -55,15 +76,15 @@ static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
         }
         pthread_mutex_unlock(&g_klock);
         break;
-    case 5: OUT(uint8_t, 0) = 1; resp_size(resp, 1); break;   // GetOperationMode: docked
-    case 6: OUT(uint32_t, 0) = 1; resp_size(resp, 4); break;  // GetPerformanceMode: boost
+    case 5: OUT(uint8_t, 0) = handheld() ? 0 : 1; resp_size(resp, 1); break;   // GetOperationMode: docked
+    case 6: OUT(uint32_t, 0) = handheld() ? 0 : 1; resp_size(resp, 4); break;  // GetPerformanceMode: boost
     case 8: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;   // GetBootMode
     case 9: OUT(uint8_t, 0) = 1; resp_size(resp, 1); break;   // GetCurrentFocusState: in focus
     case 13: case 61: resp->copy_handles[resp->ncopy++] = new_event(); break;
     case 60: {  // GetDefaultDisplayResolution
-        int w = getenv("LARECOMP_DISPLAY_W") ? atoi(getenv("LARECOMP_DISPLAY_W")) : 1920;
-        LOG("[am] GetDefaultDisplayResolution -> %dx1080\n", w);
-        OUT(int32_t, 0) = w; OUT(int32_t, 4) = 1080; resp_size(resp, 8); break;
+        int w = getenv("LARECOMP_DISPLAY_W") ? atoi(getenv("LARECOMP_DISPLAY_W")) : handheld() ? 1280 : 1920, h = handheld() ? 720 : 1080;
+        LOG("[am] GetDefaultDisplayResolution -> %dx%d\n", w, h);
+        OUT(int32_t, 0) = w; OUT(int32_t, 4) = h; resp_size(resp, 8); break;
     }
     default: UNHANDLED("ICommonStateGetter");
     }

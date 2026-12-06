@@ -495,7 +495,8 @@ uint64_t game_player(void) { return 0; }
 
 // The picture as wide as the window (Video tab "Aspect ratio": Unlocked, the default): the 3D camera's projection is
 // widened (rt_cam_aspect) and the game's 2D boxed into the 16:9 middle (exec.c ui_boxed). Original: 16:9 with bars.
-bool widescreen_allowed(void) { return g_settings.aspect == ASPECT_UNLOCKED; }
+// (not in handheld mode: the UI widening's rules are the docked 1080p picture's)
+bool widescreen_allowed(void) { return g_settings.aspect == ASPECT_UNLOCKED && !am_handheld(); }
 
 void game_hooks_init(void) {  // (each boot, after dispatch_init)
     extern void motion_hooks_init(void);  // runtime/hle/motion.c
