@@ -40,9 +40,9 @@ reports and feature requests go on [Issues](https://github.com/gminustwo/origami
 - The game's button prompts drawn for your controller - Xbox, PlayStation, Switch, or keyboard and mouse - following
   your bindings, in the game's own style (F1 menu, Controls tab: Button icons; Auto follows what you used last)
 - Full keyboard, mouse and controller rebinding; stick dead zones
-- Motion controls (F1 menu, Controls tab: Motion): the 1,000-Fold Arms move with the stick by default, so any
-  controller works; turn Motion controls on to move them by tilting a controller with a gyro (DualSense, Switch Pro,
-  Steam Deck, Steam Controller)
+- Motion controls: the 1,000-Fold Arms move as you tilt a controller with a gyro (DualSense, Switch Pro, Steam Deck,
+  Steam Controller), as on the Switch. On a controller without one (Xbox), turn Motion controls off to move them with
+  the stick: on the start screen in Settings > Prelaunch, or in game in the F1 menu's Controls tab
 - Cheats (F1 menu, Cheats tab): infinite HP, max coins, infinite confetti, infinite battle ring time and ring moves
 - Mods (F1 menu, Mods tab): game file (RomFS) mods made for emulators or a modded Switch - GameBanana's, however
   their archives are laid out - in the `mods` folder, switched on and off and put in order

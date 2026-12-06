@@ -419,8 +419,9 @@ static void cheats_frame(void) {
 // 0x700092d9b0, writes it). The game's default is on, and with it the 1000-Fold Arms move only by the controller's
 // motion: on a controller without a gyro (an Xbox pad, Steam Input's stand-in) they didn't move at all, stuck at the
 // first magic circle in Whispering Woods (2026-12-06: shots of the stick moving them with it off and not with it on).
-// The setting (off unless turned on) wins over the game's default and a save's cf.bin; a change made in the game's own
-// menu (while its pause menu is up) becomes the setting.
+// The setting (on by default, as the game's own; the start screen's Settings -> Prelaunch has it before the game starts,
+// for a controller without a gyro) wins over a save's cf.bin; a change made in the game's own menu (while its pause menu
+// is up) becomes the setting.
 static void motion_option_frame(void) {
     uint64_t p = *(volatile uint64_t *)(uintptr_t)(MAIN_BASE + 0x184a078);
     if (p < HEAP_BASE || p >= HEAP_BASE + HEAP_MAX - 0x2300) return;

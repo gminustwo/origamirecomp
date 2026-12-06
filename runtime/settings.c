@@ -51,6 +51,7 @@ Settings g_settings = {
     .fov = FOV_GAME,
     .weapon_fov = FOV_GAME,
     .gyro = true,
+    .motion_controls = true,  // (the game's own default; Settings -> Prelaunch, or the Controls tab, turns it off)
     .aniso = 16,
     .mouse_aim = true,
     .mouse_sens = 1.0f,
