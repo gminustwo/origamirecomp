@@ -291,6 +291,7 @@ void settings_load(void) {
         else if (!strcmp(key, "wiimote_area")) g_settings.wiimote_area = (float)atof(val);
         else if (!strcmp(key, "wiimote_smooth")) g_settings.wiimote_smooth = (float)atof(val);
         else if (!strcmp(key, "gyro")) g_settings.gyro = atoi(val) != 0;
+        else if (!strcmp(key, "motion_controls")) g_settings.motion_controls = atoi(val) != 0;
         else if (!strcmp(key, "mouse_aim")) g_settings.mouse_aim = atoi(val) != 0;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
         else if (!strcmp(key, "mouse_invert")) g_settings.mouse_invert = atoi(val) != 0;
@@ -455,6 +456,7 @@ static void write_settings(void *o) {
         g_settings.hdr, g_settings.hdr_peak, g_settings.hdr_paper, g_settings.hdr_wide, g_settings.hdr_hud);
     put(o, "fov = %d\nweapon_fov = %d\nskippable_cutscenes = %d\ngyro = %d\n", g_settings.fov, g_settings.weapon_fov,
             g_settings.skippable_cutscenes, g_settings.gyro);
+    put(o, "motion_controls = %d\n", g_settings.motion_controls);
     put(o, "crosshair = %d\n", g_settings.crosshair);
     put(o, "discord_status = %d\nachievements = %d\ncompletion_hidden = %d\n", g_settings.discord, g_settings.achievements,
         g_settings.completion_hidden);

@@ -1777,6 +1777,29 @@ static void tab_about(void) {
         header("Wii Remote");
         wiimote_section();
     }
+    if (!PRIME_OPTIONS) {  // (the game's own Motion Controls, kept as set here: runtime/hle/game.c motion_option_frame)
+        ImGui::Spacing();
+        header("Motion");
+        const char *direct = motion_direct();
+        char src[96], h[700];
+        if (direct) snprintf(src, sizeof src, "the %s's own gyro, read beside Steam Input", direct);
+        else snprintf(src, sizeof src, "%s", motion_available() ? "a gyro found" : "no gyro found");
+        bool mc = g_settings.motion_controls;
+        if (ImGui::Checkbox("Motion controls (1,000-Fold Arms)", &mc)) { g_settings.motion_controls = mc; settings_save(); }
+        snprintf(h, sizeof h, "The game's own Motion Controls setting (pause, Settings -> Motion Controls), here so it's "
+                 "easy to find. Off: the 1,000-Fold Arms move with the stick. On: they move as you move the controller, "
+                 "as with Joy-Con on the Switch - that needs a controller with a gyro and Controller gyro on; without "
+                 "one the arms can't move at all, so leave it off on an Xbox controller. The game starts with it on; "
+                 "OrigamiRecomp keeps it as set here, and a change in the game's own menu changes this too. Your "
+                 "controller: %s.", src);
+        hint(h);
+        bool gy = g_settings.gyro;
+        if (ImGui::Checkbox("Controller gyro", &gy)) { g_settings.gyro = gy; settings_save(); }
+        hint("Your controller's gyro reaches the game, as a Joy-Con's does on the Switch: with Motion controls on, the "
+             "1,000-Fold Arms follow it. Off: the game sees no gyro. Controllers with one: Steam Deck, Steam Controller, "
+             "DualSense, DualShock 4, Switch Pro Controller, Joy-Con (Xbox controllers have none). Through Steam Input "
+             "too: Steam's stand-in controller has no gyro, so the real one's is read directly.");
+    }
     ImGui::Spacing();
     header("Controls");
     controls_bindings_draw(ImGui::GetFontSize() / 34);

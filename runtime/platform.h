@@ -85,6 +85,14 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset);
 void plat_print_backtrace(void);
 void plat_fatal_notice(void);  // a fatal error is about to end the process: tell the user (Windows release: message box)
 void plat_crash_handler_install(void);  // per thread where the OS needs it (alternate signal stack)
+// Another thread's call stack, for a freeze watch (runtime/ui/launcher.mm): plat_thread_current gives a handle to the
+// calling thread that a watching thread can pass to plat_thread_stack, which fills pcs (innermost first) and returns
+// how many. Windows only: the thread stops for a moment and is unwound from its registers; elsewhere 0 frames.
+typedef void *PlatThread;
+PlatThread plat_thread_current(void);
+int plat_thread_stack(PlatThread t, uint64_t *pcs, int max);
+// A host address as "module+offset" (DLL frames) or "origamirecomp+offset" (the program's own), into buf.
+void plat_pc_name(uint64_t pc, char *buf, size_t n);
 // Called by the crash handler (runtime/dispatch.c): true = fault handled (watchpoint), resume.
 bool rt_fault_watch(uint64_t fault_addr, uint64_t host_pc);
 void rt_fault_report(const char *what, uint64_t fault_addr, uint64_t host_pc, uint64_t host_lr) __attribute__((noreturn));

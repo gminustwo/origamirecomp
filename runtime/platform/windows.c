@@ -454,6 +454,60 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) {
     return name;
 }
 
+void plat_pc_name(uint64_t pc, char *buf, size_t n) {
+    uint64_t off = 0;
+    const char *s = plat_symbol(pc, &off);
+    uint64_t exe = (uint64_t)(uintptr_t)GetModuleHandleA(NULL);
+    if (s) snprintf(buf, n, "%s+%llx", s, (unsigned long long)off);
+    else if (pc >= exe && pc - exe < 0x10000000ull) snprintf(buf, n, "origamirecomp+%llx", (unsigned long long)(pc - exe));
+    else snprintf(buf, n, "%llx", (unsigned long long)pc);
+}
+
+// ---- another thread's stack (the start screen's freeze watch)
+PlatThread plat_thread_current(void) {
+    HANDLE h = NULL;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h,
+                         THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0))
+        return NULL;
+    return h;
+}
+
+// (a stack address: committed, readable, in the same stack as the first frame's)
+static bool stack_readable(DWORD64 a, void *stack) {
+    MEMORY_BASIC_INFORMATION mi;
+    return a && VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi) && mi.State == MEM_COMMIT &&
+           !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && mi.AllocationBase == stack &&
+           a + 8 <= (DWORD64)(uintptr_t)mi.BaseAddress + mi.RegionSize;
+}
+
+// Stopped for the moment it takes to unwind (from its unwind tables: no allocation, no CRT, no lock it may be
+// holding), then resumed - names and log lines come after.
+int plat_thread_stack(PlatThread t, uint64_t *pcs, int max) {
+    HANDLE h = (HANDLE)t;
+    if (!h || max <= 0 || SuspendThread(h) == (DWORD)-1) return 0;
+    CONTEXT c = {.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER};
+    int n = 0;
+    MEMORY_BASIC_INFORMATION mi;
+    if (GetThreadContext(h, &c) && VirtualQuery((void *)(uintptr_t)c.Rsp, &mi, sizeof mi)) {
+        void *stack = mi.AllocationBase;
+        while (n < max && c.Rip && stack_readable(c.Rsp, stack)) {
+            pcs[n++] = c.Rip;
+            DWORD64 base = 0, frame = 0, sp = c.Rsp;
+            PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(c.Rip, &base, NULL);
+            if (f) {
+                void *hd = NULL;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, f, &c, &hd, &frame, NULL);
+            } else {  // (a leaf function: its return address is on top of the stack)
+                c.Rip = *(DWORD64 *)(uintptr_t)c.Rsp;
+                c.Rsp += 8;
+            }
+            if (c.Rsp <= sp) break;  // (unwinding only goes up the stack)
+        }
+    }
+    ResumeThread(h);
+    return n;
+}
+
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c
 
 void plat_print_backtrace(void) {
@@ -492,10 +546,27 @@ void plat_crash_handler_install(void) {
 }
 
 // ---- POSIX shims (win_compat.h)
+// The guest's pages in [a, e) that are reserved but not committed yet (no guest access has faulted them in: the handler
+// above), committed now, as that access would have. How many runs of pages it committed.
+static int commit_untouched(uint64_t a, uint64_t e) {
+    if (a < g_lo) a = g_lo;
+    if (e > g_hi) e = g_hi;
+    int n = 0;
+    for (a &= ~0xFFFull; a < e;) {
+        MEMORY_BASIC_INFORMATION mi;
+        if (!VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi)) break;
+        uint64_t rend = (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize, end = rend < e ? rend : e;
+        if (mi.State == MEM_RESERVE && VirtualAlloc((void *)(uintptr_t)a, end - a, MEM_COMMIT, PAGE_READWRITE)) n++;
+        a = rend;
+    }
+    return n;
+}
+
 static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (h == INVALID_HANDLE_VALUE) return -1;
     size_t done = 0;
+    int tries = 0;  // (ERROR_NOACCESS retries, below)
     while (done < n) {
         OVERLAPPED ov = {0};
         uint64_t o = (uint64_t)off + done;
@@ -507,10 +578,30 @@ static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
         if (!ok) {
             DWORD err = GetLastError();
             if (err == ERROR_HANDLE_EOF) break;
+            // a guest buffer whose pages the guest hasn't touched yet: the OS refuses it (ERROR_NOACCESS, 998) where the
+            // guest's own access would have faulted them in - committed, then again. A mod's files were read into such
+            // a buffer, the read failed, and the game hung on a white screen (issue #2). Up to 3 times: once, while
+            // the renderer committed its 4 GB shader window of the heap on another thread, one failed after its
+            // commit (exec.c's import) - a moment's wait when nothing was left to commit.
+            uint64_t b = (uint64_t)(uintptr_t)buf + done;
+            if (err == ERROR_NOACCESS && tries < 3 && b < g_hi && b + chunk > g_lo) {
+                tries++;
+                int runs = commit_untouched(b, b + chunk);
+                static volatile LONG nlog;
+                if (InterlockedIncrement(&nlog) <= 10)
+                    fprintf(stderr, "[plat] %s fd %d: guest memory at %llx not used yet - %d page runs committed, "
+                            "trying again (%d)\n", write ? "write" : "read", fd, (unsigned long long)b, runs, tries);
+                if (!runs) Sleep(2);
+                continue;
+            }
             static volatile LONG nlog;
-            if (InterlockedIncrement(&nlog) <= 20)
-                fprintf(stderr, "[plat] %s fd %d at %llx (%u bytes, buffer %p) failed: error %lu\n", write ? "write" : "read",
-                        fd, (unsigned long long)o, (unsigned)chunk, (char *)buf + done, err);
+            if (InterlockedIncrement(&nlog) <= 20) {
+                char m[200] = "";
+                if (b >= g_lo && b < g_hi) plat_mem_describe(b, m, sizeof m);
+                fprintf(stderr, "[plat] %s fd %d at %llx (%u bytes, buffer %p) failed: error %lu%s%s\n",
+                        write ? "write" : "read", fd, (unsigned long long)o, (unsigned)chunk, (char *)buf + done, err,
+                        m[0] ? "; guest memory there: " : "", m);
+            }
             errno = EIO;
             return done ? (ssize_t)done : -1;
         }

@@ -259,6 +259,10 @@ int main(int argc, char **argv) {
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     if (!options.prepare)  // (the session log's start: runtime/log.c)
         log_start_lines(skip_launcher ? "straight into the game (--play: no start screen)" : "at the start screen");
+    // from the start, not only once the game runs: a crash on the start screen writes its report too (issue #1's log
+    // just stopped)
+    extern void crash_handler_install(void);  // runtime/dispatch.c
+    crash_handler_install();
     if (options.prepare) {
         if (!freopen("origamirecomp-setup.log", "w", stderr)) return 1;
         setvbuf(stderr, NULL, _IONBF, 0);

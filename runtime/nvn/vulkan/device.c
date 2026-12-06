@@ -831,8 +831,27 @@ extern __thread uint64_t g_blocked_ns;
 
 // Acquire the next window image and begin rendering into it (cleared to `clear`). Returns false when there is
 // nothing to draw into (minimised window).
+// The longest wait for a window image: an image normally comes within a refresh or two. Without a limit, a minimized
+// window froze the start screen for good on a player's PC (issue #1): the wait never ended, nothing more was drawn
+// and the window stopped answering. A wait that runs out skips the frame and the next one asks again.
+#define ACQUIRE_TIMEOUT_NS 500000000ull
+
+static const char *vk_result_name(VkResult r) {
+    switch (r) {
+    case VK_TIMEOUT: return "timed out";
+    case VK_NOT_READY: return "not ready";
+    case VK_ERROR_OUT_OF_DATE_KHR: return "out of date";
+    case VK_ERROR_SURFACE_LOST_KHR: return "surface lost";
+    case VK_ERROR_DEVICE_LOST: return "device lost";
+    case VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT: return "exclusive fullscreen lost";
+    default: return "error";
+    }
+}
+
 bool vk_frame_begin(const float clear[4]) {
     cur_frame.ok = false;
+    // minimized: nothing to show, and no window image asked for - one driver's wait for it then never ended (above)
+    if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) return false;
     int w, h;
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (!w || !h) return false;  // minimised
@@ -847,19 +866,20 @@ bool vk_frame_begin(const float clear[4]) {
     if (!acquire_sem[slot]) acquire_sem[slot] = binary_semaphore();
     vk_wait_seq(slot_seq[slot]);
     uint64_t t_acquire = SDL_GetTicksNS();
-    VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
+    VkResult r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_TIMEOUT_NS, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         recreate_swapchain();
-        r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
+        r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, ACQUIRE_TIMEOUT_NS, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {  // (a sleeping / locked screen: every frame - logged now and then)
         static uint64_t nfail;
         if (nfail++ % 600 < 3) {
             VkSurfaceCapabilitiesKHR caps = {0};
             vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_vk.phys, g_vk.surface, &caps);
-            LOG("[vk] acquire failed: %d (%llu times; window %dx%d flags %#llx, surface %ux%u, swapchain %ux%u)\n", r,
-                (unsigned long long)nfail, w, h, (unsigned long long)SDL_GetWindowFlags(window), caps.currentExtent.width,
-                caps.currentExtent.height, g_vk.sc_extent.width, g_vk.sc_extent.height);
+            LOG("[vk] window image not given: %s (%d; %llu times, after %.0f ms; window %dx%d flags %#llx, surface %ux%u, "
+                "swapchain %ux%u)\n", vk_result_name(r), r, (unsigned long long)nfail, (SDL_GetTicksNS() - t_acquire) / 1e6,
+                w, h, (unsigned long long)SDL_GetWindowFlags(window), caps.currentExtent.width, caps.currentExtent.height,
+                g_vk.sc_extent.width, g_vk.sc_extent.height);
         }
         return false;
     }
@@ -1395,6 +1415,30 @@ void backend_clear_window(void) {
     if (g_vk.dev && vk_frame_begin(black)) vk_frame_end(NULL);
 }
 
+// [window] lines: focus, minimized and restored, shown and hidden - in the game's loop below and the start screen's
+// (runtime/ui/launcher.mm) - so a report's log says what the window went through before a problem
+void vk_log_window_event(const SDL_Event *e, bool start_screen) {
+    const char *what;
+    switch (e->type) {
+    case SDL_EVENT_WINDOW_FOCUS_LOST: what = "focus lost"; break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: what = "focus gained"; break;
+    case SDL_EVENT_WINDOW_MINIMIZED: what = "minimized"; break;
+    case SDL_EVENT_WINDOW_MAXIMIZED: what = "maximized"; break;
+    case SDL_EVENT_WINDOW_RESTORED: what = "restored"; break;
+    case SDL_EVENT_WINDOW_HIDDEN: what = "hidden"; break;
+    case SDL_EVENT_WINDOW_SHOWN: what = "shown"; break;
+    case SDL_EVENT_WINDOW_OCCLUDED: what = "covered by other windows"; break;
+    default: return;
+    }
+    static int n;  // (alt-tabbing all evening: capped)
+    if (++n > 300) {
+        if (n == 301) LOG("[window] (no more window lines this session)\n");
+        return;
+    }
+    if (start_screen) LOG("[window] %s (start screen)\n", what);
+    else LOG("[window] %s (frame %llu)\n", what, (unsigned long long)vk_frame_counter());
+}
+
 int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
@@ -1418,9 +1462,7 @@ int ui_run(void) {
                 LOG("window closed\n");
                 exit(0);
             }
-            if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
-                LOG("[window] focus %s (frame %llu)\n", e.type == SDL_EVENT_WINDOW_FOCUS_LOST ? "lost" : "gained",
-                    (unsigned long long)vk_frame_counter());
+            vk_log_window_event(&e, false);
             extern bool input_user_blocked(const SDL_Event *e);
             if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing
             extern void input_pointer_event(const SDL_Event *e);

@@ -413,6 +413,39 @@ static void cheats_frame(void) {
     }
 }
 
+// The game's own Motion Controls option (its pause menu's Settings; "enable_sixaxis_sensor" in the save's cf.bin), kept
+// as the Controls tab's "Motion controls" says (g_settings.motion_controls), each frame: a byte in the same record as
+// the cheats', + 0x226c (the config's JSON read and write, 0x70002b6ae8, names it; the game's menu toggle,
+// 0x700092d9b0, writes it). The game's default is on, and with it the 1000-Fold Arms move only by the controller's
+// motion: on a controller without a gyro (an Xbox pad, Steam Input's stand-in) they didn't move at all, stuck at the
+// first magic circle in Whispering Woods (2026-12-06: shots of the stick moving them with it off and not with it on).
+// The setting (off unless turned on) wins over the game's default and a save's cf.bin; a change made in the game's own
+// menu (while its pause menu is up) becomes the setting.
+static void motion_option_frame(void) {
+    uint64_t p = *(volatile uint64_t *)(uintptr_t)(MAIN_BASE + 0x184a078);
+    if (p < HEAP_BASE || p >= HEAP_BASE + HEAP_MAX - 0x2300) return;
+    volatile uint8_t *opt = (volatile uint8_t *)(uintptr_t)(p + 0x226c);
+    uint8_t now = *opt, want = g_settings.motion_controls ? 1 : 0;
+    if (now > 1) return;  // (not the record)
+    static int kept = -1;  // (the value last written or taken)
+    if (now == want) { kept = want; return; }
+    extern bool game_ui_menu(void);
+    if (kept == want && game_ui_menu()) {  // the player switched it in the game's own menu
+        g_settings.motion_controls = now;
+        kept = now;
+        LOG("[settings] motion controls %s in the game's menu: the Controls tab's Motion controls follows\n",
+            now ? "on" : "off");
+        settings_save();
+        return;
+    }
+    static int nlog;
+    if (nlog++ < 20)
+        LOG("[settings] the game's Motion Controls %s -> %s (the Controls tab's Motion controls)\n", now ? "on" : "off",
+            want ? "on" : "off");
+    *opt = want;
+    kept = want;
+}
+
 // The Switch presents at the display's vsync times the window's present interval and blocks until then; the host
 // waits for the frame's deadline the same way (runtime/nvn/objects.c nvnQueuePresentTexture). A frame later than a
 // few periods starts the schedule over instead of rushing to catch up. The present is also the game's one known
@@ -427,6 +460,7 @@ void game_pace_present(int interval) {
     }
     atmo_cheats_frame();
     cheats_frame();
+    motion_option_frame();
     ui_side_pieces_frame();
     {   // (test) LARECOMP_MEMSCAN: runtime/hle/memscan.c
         extern void memscan_frame(uint64_t);
