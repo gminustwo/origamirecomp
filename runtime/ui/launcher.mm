@@ -62,9 +62,9 @@ void vk_preload_seed_progress(int *done, int *total);  // (its first step: the s
 
 static const uint8_t BUILD_ID[8] = {0xe7, 0x43, 0x95, 0xf0, 0x66, 0xfd, 0x8c, 0xcb};  // Paper Mario: The Origami King v1.0.1 main
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
-// it): v<major>.<minor>.<patch>. (LAS Recomp's start screen asked its GitHub releases for updates; OrigamiRecomp has none yet,
-// so nothing is asked.)
-#define LARECOMP_VERSION "v0.0.3q"
+// it): v<major>.<minor>.<patch>; playtest builds add a letter (v0.1.0a). The start screen asks GitHub for the newest
+// release (runtime/update.c).
+#define LARECOMP_VERSION "v0.1.0"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (the log's first line: runtime/main.c)
 extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go

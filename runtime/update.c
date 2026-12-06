@@ -11,7 +11,8 @@
 // Everything goes through the system's curl (Windows 10+, macOS and Linux have it; the FFmpeg here has no network) and,
 // on Windows, its tar (bsdtar: zip files). Nothing is sent but the requests themselves.
 // Tests: LARECOMP_UPDATE_FROM=<version>: as if this were that version (also with a source checkout, which doesn't
-// check otherwise); LARECOMP_UPDATE_AUTO=1: install what's found at once and exit (no restart).
+// check otherwise); LARECOMP_UPDATE_AUTO=1: install what's found at once and exit (no restart);
+// LARECOMP_UPDATE_LIST=<url>: the release list from there (file:// works: a local zip installed end to end).
 #include "update.h"
 
 #include <dirent.h>
@@ -33,7 +34,9 @@
 
 extern const char *rt_version(void);  // runtime/ui/launcher.mm
 
-#define LATEST "https://api.github.com/repos/gminustwo/origamirecomp/releases/latest"
+// The newest release, pre-releases too (GitHub's releases/latest leaves those out): the first of the list, which
+// runs newest first
+#define LATEST "https://api.github.com/repos/gminustwo/origamirecomp/releases?per_page=1"
 
 #if defined(_WIN32)
 #define ASSET_END "-windows.zip"
@@ -214,8 +217,9 @@ static void *check_thread(void *arg) {
     snprintf(dir, sizeof dir, "%s/cache", rt_data_root());
     mkdir(dir, 0755);
     remove(out);
+    const char *list = getenv("LARECOMP_UPDATE_LIST");  // (test: another release list, e.g. a file:// one)
     const char *argv[] = {curl, "-fsSL", "--max-time", "20", "-H", "Accept: application/vnd.github+json",
-                          "-A", "OrigamiRecomp-updater", "-o", out, LATEST, NULL};
+                          "-A", "OrigamiRecomp-updater", "-o", out, list && *list ? list : LATEST, NULL};
     PlatProc p = plat_spawn(argv, log, false);
     int r = p ? plat_proc_wait(p, true) : -1;
     size_t len = 0;
