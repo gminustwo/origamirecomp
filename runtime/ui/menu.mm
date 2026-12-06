@@ -741,17 +741,18 @@ static void tab_display(void) {
     // (texture mods: the Mods tab; LAS Recomp's "Remove blur" and "Hide Hero Mode icon" are gone: Link's Awakening only)
     // Steam Deck presets (settings.c settings_steam_deck_preset; a Deck's first start takes the 30 fps one)
     opt_section(settings_on_steam_deck() ? "Steam Deck" : "Steam Deck / handhelds");
-    if (opt_button("Preset: steady 30 fps",
-                   "Sets the options above for a Steam Deck (or a similar handheld): 30 fps at full game speed in "
-                   "Handheld mode, rendered at the screen's own resolution (1280 x 720 on the Deck), 4x texture "
-                   "filtering, no anti-aliasing. The smoothest choice when 60 isn't steady."))
-        settings_steam_deck_preset(30);
-    if (opt_button("Preset: 60 fps",
-                   "Sets the options above for 60 fps on a Steam Deck: Handheld mode, rendered at the screen's own "
-                   "resolution (1280 x 720 on the Deck), 2x texture filtering, no anti-aliasing. Turn on Show FPS to "
-                   "see whether it holds 60 where you play; if not, a lower internal resolution (75%) or the 30 fps "
-                   "preset."))
+    if (opt_button("Preset: Performance (60 fps)",
+                   "Sets the options above for 60 fps on a Steam Deck (or a similar handheld): Handheld mode, "
+                   "rendered at the screen's own resolution (1280 x 720 on the Deck), 2x texture filtering, no "
+                   "anti-aliasing. Turn on Show FPS to see whether it holds 60 where you play; if not, a lower "
+                   "internal resolution (75%) or the Quality preset."))
         settings_steam_deck_preset(60);
+    if (opt_button("Preset: Quality (30 fps)",
+                   "Sets the options above for the best picture on a Steam Deck: the game's full docked (TV) "
+                   "picture - its 3D at 1600 x 900 and its menus at 1080p - scaled down to the screen, SMAA "
+                   "anti-aliasing, 16x texture filtering, at the game's original 30 fps. Smoother edges and finer "
+                   "detail than Performance, at half the frame rate and more battery."))
+        settings_steam_deck_preset(30);
     opt_end();
 }
 

@@ -192,8 +192,9 @@ void settings_load(void);
 void settings_save(void);
 // Running on a Steam Deck (Linux: Steam's SteamDeck=1, or Valve's Jupiter / Galileo board)
 bool settings_on_steam_deck(void);
-// The Video tab's Steam Deck presets (also a Deck's first start, with no settings file yet): 30 = a steady 30 fps at
-// the screen's resolution, 60 = 60 fps at it too; both in Handheld mode
+// The Video tab's Steam Deck presets: 30 = Quality, the docked picture at 1080p scaled down to the screen with SMAA
+// at 30 fps; 60 = Performance, Handheld mode at the screen's resolution at 60 fps (also a Deck's first start, with no
+// settings file yet)
 void settings_steam_deck_preset(int fps);
 // The Switch mode changed (g_settings.handheld): the game is told, as a Switch tells it when it's docked or taken out
 // (runtime/services/am.c)

@@ -162,20 +162,23 @@ bool settings_on_steam_deck(void) {
 }
 
 // The Deck's screen is 1280 x 800: the game's 16:9 image is 1280 x 720 at Match display. Its GPU shares the memory
-// bandwidth with the CPU, so the texture filtering comes down too, and SMAA stays off.
+// bandwidth with the CPU: Performance turns the texture filtering down and leaves SMAA off.
 void settings_steam_deck_preset(int fps) {
-    g_settings.frame_rate = fps == 30 ? 30 : 60;
-    // (Match display for both since Handheld mode: on Overlook Tower 2F, uncapped, 75% gave 73.5 fps and Match 71.0 -
-    // FSR's softer picture for 3.5%; Match with the compute copies off (exec.c gfast_prepare) 81 fps)
-    g_settings.res_mode = RES_MATCH;
+    bool quality = fps == 30, handheld = !quality;
+    g_settings.frame_rate = quality ? 30 : 60;
+    // Performance: the Switch's handheld mode at the screen's resolution - its 3D at 1152 x 648 instead of 1600 x 900,
+    // and its tiled lighting, a compute pass over every one of the game's pixels whatever the internal resolution,
+    // half the work (14 -> 7.4 ms on Overlook Tower 2F). Uncapped there: 81 fps (75% gave only 3.5% more than Match).
+    // Quality: the docked picture whole - the game's 1600 x 900 3D and 1080p menus (1080p: the game image at its own
+    // size), scaled down to the screen (FSR 1's setting downscales with the area filter: exec.c post), SMAA, 16x
+    // filtering - at the game's own 30 fps.
+    g_settings.res_mode = quality ? RES_FIXED : RES_MATCH;
+    if (quality) g_settings.res_lines = 1080;
     g_settings.upscaler = UPSCALE_FSR1;
-    g_settings.antialias = AA_OFF;
-    g_settings.aniso = fps == 30 ? 4 : 2;
-    // (the Switch's handheld mode: its 3D at 1152 x 648 instead of 1600 x 900 - on the Deck's screen sharper than the
-    // docked frame scaled down, and its tiled lighting, a compute pass over every one of the game's pixels whatever
-    // the internal resolution, half the work: 14 -> 7.4 ms on Overlook Tower 2F)
-    if (!g_settings.handheld) g_settings.handheld = true, am_switch_mode_changed();
-    LOG("[settings] Steam Deck preset: %d fps\n", g_settings.frame_rate);
+    g_settings.antialias = quality ? AA_SMAA : AA_OFF;
+    g_settings.aniso = quality ? 16 : 2;
+    if (g_settings.handheld != handheld) g_settings.handheld = handheld, am_switch_mode_changed();
+    LOG("[settings] Steam Deck preset: %s (%d fps)\n", quality ? "quality" : "performance", g_settings.frame_rate);
 }
 
 const char *settings_language_name(void) {
@@ -198,8 +201,8 @@ void settings_load(void) {
         LOG("[settings] larecomp.ini renamed to %s\n", SETTINGS_FILE);
         f = fopen(SETTINGS_FILE, "r");
     }
-    if (!f) {  // (a first start: on a Steam Deck its steady 30 fps preset)
-        if (settings_on_steam_deck()) settings_steam_deck_preset(30);
+    if (!f) {  // (a first start: on a Steam Deck its Performance preset - a locked 60 fps on Overlook Tower 2F)
+        if (settings_on_steam_deck()) settings_steam_deck_preset(60);
         log_settings(true);
         return;
     }
