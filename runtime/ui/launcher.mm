@@ -69,7 +69,7 @@ extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (the lo
 extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go
 // on GitHub Issues (Settings: Report a bug)
-#define DISCORD_INVITE ""  // (none yet: the start screen shows no DISCORD then)
+#define DISCORD_INVITE "https://discord.gg/RKHtppyDE9"  // (empty: the start screen shows no DISCORD)
 
 // "Alpha 1" / "Beta 2" / "Version 1.0.0"
 static std::string tag_label(const std::string &t) {
