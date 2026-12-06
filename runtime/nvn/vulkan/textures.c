@@ -105,7 +105,11 @@ static VkFmt fmt_of(uint32_t f) {
     case 0x4A: return (VkFmt){VK_FORMAT_BC4_SNORM_BLOCK};
     case 0x4B: return (VkFmt){VK_FORMAT_BC5_UNORM_BLOCK};
     // 0x4C = signed RGTC2; LARECOMP_BC5_UNORM=1 decodes it unsigned
-    case 0x4C: return (VkFmt){getenv("LARECOMP_BC5_UNORM") ? VK_FORMAT_BC5_UNORM_BLOCK : VK_FORMAT_BC5_SNORM_BLOCK};
+    case 0x4C: {
+        static int unorm = -1;
+        if (unorm < 0) unorm = getenv("LARECOMP_BC5_UNORM") != NULL;
+        return (VkFmt){unorm ? VK_FORMAT_BC5_UNORM_BLOCK : VK_FORMAT_BC5_SNORM_BLOCK};
+    }
     case 0x4D: return (VkFmt){VK_FORMAT_BC7_UNORM_BLOCK};
     case 0x4E: return (VkFmt){VK_FORMAT_BC7_SRGB_BLOCK};
     case 0x4F: return (VkFmt){VK_FORMAT_BC6H_SFLOAT_BLOCK};
@@ -191,7 +195,9 @@ uint64_t renderer_present_count(void);
 // of copies (a player's report, 2026-11-13: the frigate's strings of lights at 2160p); at the game's size they're
 // what the Switch draws. (test) LARECOMP_SCALE_SMALL=1: scaled as before.
 static bool tex_scalable(const NvnTexture *t) {
-    if (getenv("LARECOMP_NO_SCALE")) return false;
+    static int no_scale = -1;
+    if (no_scale < 0) no_scale = getenv("LARECOMP_NO_SCALE") != NULL;
+    if (no_scale) return false;
     if (t->target != 1 || t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     static int small = -1;
     if (small < 0) small = getenv("LARECOMP_SCALE_SMALL") != NULL;
@@ -1767,7 +1773,9 @@ VkSampler vk_sampler(NvnSamplerDesc *d) {
         if (si.maxAnisotropy > lim) si.maxAnisotropy = lim;
         if (si.maxAnisotropy <= 1) si.anisotropyEnable = VK_FALSE;
     }
-    if (getenv("LARECOMP_LOG_SAMPLERS"))
+    static int log_samplers = -1;
+    if (log_samplers < 0) log_samplers = getenv("LARECOMP_LOG_SAMPLERS") != NULL;
+    if (log_samplers)
         LOG("[sampler] min %u mag %u lod %g..%g bias %g aniso %g -> %g wrap %u %u compare %u\n", mf, d->mag_filter,
             d->lod_min, d->lod_max, d->lod_bias, d->max_aniso, si.anisotropyEnable ? si.maxAnisotropy : 1, d->wrap[0],
             d->wrap[1], d->compare_mode);

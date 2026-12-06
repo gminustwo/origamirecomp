@@ -585,7 +585,8 @@ static void log_pad(void) {
 // The open controller's SDL_GamepadType, -1 for none (runtime/hle/glyphs.c: which button icons Auto shows);
 // LARECOMP_PAD_TYPE pretends as for input_pad_family
 int input_pad_type(void) {
-    const char *e = getenv("LARECOMP_PAD_TYPE");
+    static const char *e = (const char *)1;
+    if (e == (const char *)1) e = getenv("LARECOMP_PAD_TYPE");
     if (e) return !strcmp(e, "xbox") ? SDL_GAMEPAD_TYPE_XBOXONE : !strcmp(e, "playstation") || !strcmp(e, "ps") ? SDL_GAMEPAD_TYPE_PS5 :
                   !strcmp(e, "nintendo") ? SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO :
                   !strcmp(e, "gamecube") ? SDL_GAMEPAD_TYPE_GAMECUBE : SDL_GAMEPAD_TYPE_STANDARD;

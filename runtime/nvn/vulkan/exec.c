@@ -4320,9 +4320,11 @@ static void gfast_prepare(VkCommandBuffer cb) {
         off += (len + 255) & ~255ull;
     }
     if (!m) return;
-    if (getenv("LARECOMP_LOG_GFAST")) {  // (debug) =<shader code address hex>: that shader's first tables
+    static uint64_t log_gfast = ~0ull;
+    if (log_gfast == ~0ull) log_gfast = getenv("LARECOMP_LOG_GFAST") ? strtoull(getenv("LARECOMP_LOG_GFAST"), NULL, 16) : 0;
+    if (log_gfast) {  // (debug) =<shader code address hex>: that shader's first tables
         static int nlog;
-        if (st.program->stages[5].code_addr == strtoull(getenv("LARECOMP_LOG_GFAST"), NULL, 16) && nlog++ < 40) {
+        if (st.program->stages[5].code_addr == log_gfast && nlog++ < 40) {
             LOG("[gfast] cs %llx: %d ranges, %llu KB:", (unsigned long long)st.program->stages[5].code_addr, m, (unsigned long long)(off >> 10));
             for (int i = 0; i < m; i++) LOG(" %llx+%llx", (unsigned long long)(r[i].lo + HEAP_BASE), (unsigned long long)(r[i].hi - r[i].lo));
             LOG("\n");
@@ -5383,7 +5385,9 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         if (skip == ~0ull) { const char *e = getenv("LARECOMP_SKIP_CS"); skip = e ? strtoull(e, NULL, 16) : 0; }
         if (skip && st.program->stages[5].code_addr == skip) SKIP(SKIP_LIST);
     }
-    if (cp->si->uses_gmem && getenv("LARECOMP_LOG_CS_SBUF")) {  // (debug) the storage buffers bound to gmem dispatches
+    static int log_cs_sbuf = -1;
+    if (log_cs_sbuf < 0) log_cs_sbuf = getenv("LARECOMP_LOG_CS_SBUF") != NULL;
+    if (cp->si->uses_gmem && log_cs_sbuf) {  // (debug) the storage buffers bound to gmem dispatches
         static uint64_t seen_cs[16];
         static int seen_n[16];
         int k = 0;
@@ -8226,7 +8230,9 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_CLEAR_COLOR: {
             snap_reason = "clear-color"; snapshots_invalidate(NULL);
             int index = (int)r->x[0];
-            if (getenv("LARECOMP_LOG_CLEARS") && index < st.rt.ncolor && st.rt.color[index])
+            static int log_clears = -1;
+            if (log_clears < 0) log_clears = getenv("LARECOMP_LOG_CLEARS") != NULL;
+            if (log_clears && index < st.rt.ncolor && st.rt.color[index])
                 LOG("[cclear] frame %llu idx %d @%llx %ux%u f%#x target %u mask %#x: %g %g %g %g\n",
                     (unsigned long long)renderer_present_count(), index, (unsigned long long)st.rt.color[index]->addr,
                     st.rt.color[index]->width, st.rt.color[index]->height, st.rt.color[index]->format, st.rt.color[index]->target,
@@ -8243,7 +8249,9 @@ static void exec_list(uint64_t handle, int depth) {
             const struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; float color[4]; } *ct = x;
             NvnTexture *t = (NvnTexture *)(uintptr_t)ct->tex;
             if (!t) break;
-            if (getenv("LARECOMP_LOG_CLEARS"))
+            static int log_clears = -1;
+            if (log_clears < 0) log_clears = getenv("LARECOMP_LOG_CLEARS") != NULL;
+            if (log_clears)
                 LOG("[cclear] frame %llu texture @%llx %ux%u f%#x target %u mask %#x: %g %g %g %g\n",
                     (unsigned long long)renderer_present_count(), (unsigned long long)t->addr, t->width, t->height, t->format,
                     t->target, (uint32_t)r->x[4], ct->color[0], ct->color[1], ct->color[2], ct->color[3]);
