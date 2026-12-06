@@ -1415,6 +1415,24 @@ static void prelaunch_tab(float sc) {
     saves_section(sc);
     ImGui::Spacing();
     ImGui::Spacing();
+    heading("Motion controls");  // (the game's own option, kept as set: runtime/hle/game.c motion_option_frame)
+    {
+        bool mc = g_settings.motion_controls;
+        if (ImGui::Checkbox("Motion controls (1,000-Fold Arms)", &mc)) {
+            g_settings.motion_controls = mc;
+            settings_save();
+        }
+        ImGui::PushTextWrapPos(0);
+        // ("the arms", not "the 1,000-Fold Arms": wrapped text breaks after a comma, "1," at a line's end)
+        ImGui::TextDisabled("The game starts with this. On (as on the Switch): the arms move as you move the controller - "
+                            "a DualSense, DualShock 4, Switch Pro Controller, Joy-Con, Steam Controller or Steam Deck. "
+                            "Off: they move with the stick - turn it off on a controller without a gyro (Xbox "
+                            "controllers), or the arms can't move at all. Also in game: the menu's Controls tab, or the "
+                            "game's own Settings -> Motion Controls.");
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::Spacing();
+    ImGui::Spacing();
     heading("Updates");  // (runtime/update.c)
     {
         UpdateInfo u;
