@@ -542,12 +542,19 @@ void vk_compat_load(void) {
     EDS(CmdSetDepthBiasEnable, "CmdSetDepthBiasEnable", no_bool);
     EDS(CmdSetPrimitiveRestartEnable, "CmdSetPrimitiveRestartEnable", no_bool);
     EDS(CmdSetRasterizerDiscardEnable, "CmdSetRasterizerDiscardEnable", no_bool);
+    {   // (the depth bounds test's switch: its own - without it, no depth bounds test; the rest stays dynamic)
+        bool db_ok = ok;
+        EDS(CmdSetDepthBoundsTestEnable, "CmdSetDepthBoundsTestEnable", no_bool);
+        if (!ok && db_ok) ok = true, g_vk.depth_bounds = false;
+    }
     if (!ok && g_vk.eds) {  // (one missing: all baked, as the pipelines are made without any of them dynamic)
         g_vk.eds = false;
         g_vkf.CmdSetCullMode = no_cull, g_vkf.CmdSetFrontFace = no_front, g_vkf.CmdSetPrimitiveTopology = no_topo;
         g_vkf.CmdSetDepthTestEnable = g_vkf.CmdSetDepthWriteEnable = g_vkf.CmdSetStencilTestEnable = no_bool;
         g_vkf.CmdSetDepthCompareOp = no_cmp, g_vkf.CmdSetStencilOp = no_sop;
         g_vkf.CmdSetDepthBiasEnable = g_vkf.CmdSetPrimitiveRestartEnable = g_vkf.CmdSetRasterizerDiscardEnable = no_bool;
+        g_vkf.CmdSetDepthBoundsTestEnable = no_bool;
+        g_vk.depth_bounds = false;
     }
 #undef EDS
 #undef PICK

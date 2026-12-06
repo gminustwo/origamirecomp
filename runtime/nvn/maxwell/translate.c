@@ -2802,6 +2802,45 @@ static const char *glsl_sampler_type(const ShaderTexture *t) {
     return names[ty][t->shadow ? 1 : 0];
 }
 
+// Texture slot i read as a depth-stencil texture's stencil (ShaderKey.attr_kind, fragment and compute): an unsigned
+// int texture, its reads' values given to the shader as their bits (stencil_reads) - TTYD's light mask tests bit 0 of
+// the stencil its depth-stencil view reads. Read as depth, that bit was the depth's lowest bit: speckles along the
+// walls' seams that moved with the camera (user report, 2026-12-02).
+static bool tex_stencil(const Ctx *c, int i) {
+    return c->key && (c->stage == STAGE_FRAGMENT || c->stage == STAGE_COMPUTE) && i < 32 &&
+           c->key->attr_kind[i] == TEX_KIND_STENCIL && c->info->tex[i].count <= 1 && !c->info->tex[i].shadow &&
+           (c->info->tex[i].type == TEXTYPE_2D || c->info->tex[i].type == TEXTYPE_2D_ARRAY);
+}
+
+// Each `vec4 t = <a read of t<slot>>;` of the body as `vec4 t = uintBitsToFloat(<the read>);` (the uvec4 an unsigned
+// texture's reads give, as the bits Maxwell's registers would hold)
+static void stencil_reads(Str *body, int slot) {
+    if (!body->buf) return;
+    char tok[16];
+    snprintf(tok, sizeof tok, "(t%d,", slot);
+    Str out = {0};
+    const char *p = body->buf;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t n = eol ? (size_t)(eol - p) + 1 : strlen(p);
+        const char *v = strstr(p, "vec4 t = ");
+        const char *semi = NULL;
+        if (v && v < p + n) {
+            for (const char *q = p + n - 1; q > v; q--) if (*q == ';') { semi = q; break; }
+        }
+        const char *hit = v && semi ? strstr(v, tok) : NULL;
+        if (hit && hit < semi) {
+            const char *rhs = v + 9;
+            sp(&out, "%.*suintBitsToFloat(%.*s)%.*s", (int)(rhs - p), p, (int)(semi - rhs), rhs, (int)(p + n - semi), semi);
+        } else {
+            sp(&out, "%.*s", (int)n, p);
+        }
+        p += n;
+    }
+    free(body->buf);
+    *body = out;
+}
+
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
 static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     ShaderInfo *info = c->info;
@@ -2809,6 +2848,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     int stage = c->stage;
     Str body = {0};
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
+    for (int i = 0; i < info->ntex; i++) if (tex_stencil(c, i)) stencil_reads(&body, i);
     if (info->uses_gmem && (info->cbuf_mask & (1u << GMEM_BUFFER_INDEX))) fail(c, "cbuf %d clashes with gmem", GMEM_BUFFER_INDEX);
     if (info->cbuf_mask >> 18) fail(c, "cbuf index out of range");
     for (int i = 0; i < info->ntex; i++)
@@ -2883,7 +2923,8 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
             sp(&s, "layout(set = %d, binding = %d) uniform %s ta%d[%u];\n#define t%d ta%d[nonuniformEXT(min(hix%d, %uu))]\n",
                set, 32 + i, glsl_sampler_type(t), i, t->count, i, i, c->tex_hix[i], t->count - 1);
         else
-            sp(&s, "layout(set = %d, binding = %d) uniform %s t%d;\n", set, 32 + i, glsl_sampler_type(t), i);
+            sp(&s, "layout(set = %d, binding = %d) uniform %s%s t%d;\n", set, 32 + i, tex_stencil(c, i) ? "u" : "",
+               glsl_sampler_type(t), i);
         // size of level l as (width, height, depth or layers)
         switch (t->type) {
         case TEXTYPE_1D: sp(&s, "ivec3 tsize%d(int l) { return ivec3(textureSize(t%d, l), 1, 1); }\n", i, i); break;
@@ -3088,7 +3129,8 @@ static size_t code_end(const uint8_t *blob, size_t max_size, int stage, size_t *
 //     BRX       Ry - imm
 // With exactly that chain - none of it predicated, nothing in between that may write the registers it hands on, no
 // branch or branch target inside it - the cases are the table's K + 1 entries, and only they are labeled.
-typedef struct { size_t at, from; uint32_t off, count; } BrxSite;  // the BRX, its IMNMX; the table: c1 + off, count words
+typedef struct { size_t at, from, clamp; uint32_t off, count; } BrxSite;  // the BRX, its IMNMX (or SHL: clamp_before);
+                                                                    // the IMNMX; the table: c1 + off, count words
 
 // whether an instruction might write register r: its destination field (bits 0-7) - with the three after it for the
 // memory, texture and other 0x8...-0xf... ops (vector results: TEX, LD.128, ALD), as many as an LDC loads, two for the
@@ -3097,6 +3139,7 @@ typedef struct { size_t at, from; uint32_t off, count; } BrxSite;  // the BRX, i
 static bool may_write(uint64_t w, int r) {
     int d = (int)bits(w, 0, 8), n = 1, top = (int)(w >> 48);
     if ((top & 0xfff8) == 0xef90) n = bits(w, 48, 3) == 5 ? 2 : bits(w, 48, 3) == 6 ? 4 : 1;  // LDC
+    else if ((top & 0xfff8) == 0xefd8) n = (int)bits(w, 47, 2) + 1;  // ALD: its count
     else if (top >= 0x8000) n = 4;
     else {
         static const uint16_t wide[] = {0x5c70, 0x4c70, 0x3870, 0x5c80, 0x4c80, 0x3880, 0x5c50, 0x4c50, 0x3850, 0x5ca8, 0x4ca8,
@@ -3127,6 +3170,47 @@ static size_t last_writer(const uint64_t *code, const uint8_t *label, size_t at,
     return 0;
 }
 
+// A second switch on a case already clamped: the compiler clamps it once and switches on it again later, the second
+// chain only its SHL / LDC / BRX, with the first switch's cases in between (TTYD's model vertex shaders: three BRX on
+// two vertex formats, the second chain right after the first switch's cases - every instruction a case without this,
+// 600-800 of them, and a pipeline took 4-7 s to build: 12 s of frozen game when three came up at once in play,
+// user's session 2026-12-03). The clamp: the IMNMX that last writes the register in the code before the SHL - read in
+// order, whatever branches lie between - when nothing between them may write it. 0: none within 256 instructions.
+static size_t clamp_before(const uint64_t *code, size_t at, int r) {
+    for (size_t j = at - 1, n = 0; j >= 1 && n < 256; j--) {
+        if (j % 4 == 0) continue;
+        n++;
+        uint64_t w = code[j];
+        if ((w >> 56) == 0xe3) return 0;  // (EXIT, RET, KIL ...: another path's end - not this one's)
+        if (!may_write(w, r)) continue;
+        return (w & 0xfef8000000000000ull) == 0x3820000000000000ull ? j : 0;
+    }
+    return 0;
+}
+
+// an IMNMX.U32 that clamps register r to 0..K (immediate K, unpredicated, no carry or extended forms)
+static bool imnmx_clamps(uint64_t m, int r) {
+    return m && (m & 0xfef8000000000000ull) == 0x3820000000000000ull && unpredicated(m) && !bits(m, 56, 1) &&
+           !bits(m, 48, 1) && bits(m, 39, 3) == 7 && !bits(m, 42, 1) && !bits(m, 43, 2) && (int)bits(m, 0, 8) == r &&
+           bits(m, 20, 19) <= 255;
+}
+
+// whether a branch, SSY, PBK or PCNT outside [lo, at] lands in (lo, hi]: a way into the code between a clamp and the
+// chain using it that doesn't pass the clamp (other BRX's cases: brx_label)
+static bool jumped_into(const uint64_t *code, size_t end, size_t lo, size_t hi, size_t at) {
+    for (size_t k = 1; k < end; k++) {
+        if (k % 4 == 0 || (k >= lo && k <= at)) continue;
+        uint64_t w = code[k];
+        uint64_t op = w & 0xfff0000000000020ull;
+        if (op != 0xe240000000000000ull && op != 0xe290000000000000ull && op != 0xe2a0000000000000ull &&
+            op != 0xe2b0000000000000ull)
+            continue;
+        uint32_t t = norm_target((int64_t)(k * 8) + 8 + sbits(w, 20, 24)) / 8;
+        if (t > lo && t <= hi) return true;
+    }
+    return false;
+}
+
 // the code's BRX, each with its table: their number, or -1 if one isn't the chain above (or more than max)
 static int brx_sites(const uint64_t *code, size_t end, const uint8_t *label, BrxSite *s, int max) {
     int n = 0;
@@ -3147,12 +3231,14 @@ static int brx_sites(const uint64_t *code, size_t end, const uint8_t *label, Brx
             bits(h, 20, 19) != 2 || bits(h, 43, 1) || bits(h, 0, 8) != bits(l, 8, 8) || bits(h, 8, 8) == RZ)
             return -1;
         mn = last_writer(code, label, sh, (int)bits(h, 8, 8));
-        m = mn ? code[mn] : 0;
-        if (!mn || (m & 0xfef8000000000000ull) != 0x3820000000000000ull || !unpredicated(m) || bits(m, 56, 1) ||
-            bits(m, 48, 1) || bits(m, 39, 3) != 7 || bits(m, 42, 1) || bits(m, 43, 2) || bits(m, 0, 8) != bits(h, 8, 8) ||
-            bits(m, 20, 19) > 255)
-            return -1;
-        s[n++] = (BrxSite){i, mn, (uint32_t)bits(l, 20, 16), (uint32_t)bits(m, 20, 19) + 1};
+        size_t from = mn;
+        if (!imnmx_clamps(mn ? code[mn] : 0, (int)bits(h, 8, 8))) {  // (a second switch on the case: clamp_before)
+            mn = clamp_before(code, sh, (int)bits(h, 8, 8));
+            if (!imnmx_clamps(mn ? code[mn] : 0, (int)bits(h, 8, 8)) || jumped_into(code, end, mn, sh, i)) return -1;
+            from = sh;
+        }
+        m = code[mn];
+        s[n++] = (BrxSite){i, from, mn, (uint32_t)bits(l, 20, 16), (uint32_t)bits(m, 20, 19) + 1};
     }
     return n;
 }
@@ -3189,6 +3275,17 @@ static bool brx_label(const uint64_t *code, size_t end, uint8_t *label, const ui
     }
     for (int i = 0; i < n && ok; i++)
         for (size_t j = s[i].from + 1; j <= s[i].at && ok; j++) ok = !t[j];
+    for (int i = 0; i < n && ok; i++)  // (a switch on a case clamped before: no other BRX's case between, from outside)
+        for (int q = 0; q < n && ok && s[i].from != s[i].clamp; q++) {
+            if (s[q].at >= s[i].clamp && s[q].at <= s[i].at) continue;
+            for (uint32_t k = 0; k < s[q].count && ok; k++) {
+                uint32_t e;
+                memcpy(&e, c1 + s[q].off + 4 * k, 4);
+                uint32_t to = (uint32_t)(s[q].at * 8 + 8) + e + (uint32_t)sbits(code[s[q].at], 20, 24);
+                if (((to >> 3) & 3u) == 0u) to += 8u;
+                ok = !(to / 8 > s[i].clamp && to / 8 <= s[i].from);
+            }
+        }
     if (ok)
         for (size_t j = 0; j < end; j++) label[j] |= t[j];
     free(t);
@@ -3287,7 +3384,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     }
     // BRX: the cases of its jump table (with the constants: key->cb1_at), or any instruction
     if (brx && !(key && key->cb1_at && brx_label((const uint64_t *)code, end, label, blob + (size_t)key->cb1_at * 256)))
-        memset(label, 1, end);
+        memset(label, 1, end), info->every_case = true;
     // translate
     bool dbg = maxwell_dbg_code && blob == maxwell_dbg_code && stage == STAGE_FRAGMENT;
     static int annotate = -1;

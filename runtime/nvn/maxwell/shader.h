@@ -36,12 +36,16 @@ enum { STAGE_VERTEX = 0, STAGE_FRAGMENT = 1, STAGE_GEOMETRY = 2, STAGE_TESS_CTRL
        STAGE_COMPUTE = 5 };
 
 enum { RT_KIND_DUAL = 3 };  // (ShaderKey.rt_kind[1])
+enum { TEX_KIND_STENCIL = 3 };  // (ShaderKey.attr_kind[slot], fragment and compute)
 
 enum { TEXTYPE_1D, TEXTYPE_2D, TEXTYPE_3D, TEXTYPE_CUBE, TEXTYPE_2D_ARRAY, TEXTYPE_CUBE_ARRAY, TEXTYPE_1D_ARRAY,
        TEXTYPE_BUFFER, TEXTYPE_2D_MS };
 
 typedef struct {
-    uint8_t attr_kind[32];  // vertex inputs: 0 float, 1 signed int, 2 unsigned int
+    uint8_t attr_kind[32];  // vertex inputs: 0 float, 1 signed int, 2 unsigned int. Fragment and compute (no vertex
+                            // inputs): texture slot i's kind - TEX_KIND_STENCIL, a depth-stencil texture's stencil
+                            // (its view's depth-stencil mode), read as an unsigned int texture whose values reach
+                            // the shader as their bits, as Maxwell gives them. (Zero otherwise: keys hash as before.)
     uint8_t rt_kind[8];     // fragment outputs: 0 float, 1 signed int, 2 unsigned int; rt_kind[1] = RT_KIND_DUAL (GLSL):
                             // dual-source blending into target 0, RT1's output is its second colour (location 0, index 1)
     bool depth_minus_one;   // NVN depth mode [-1,1]: remap clip z
@@ -100,6 +104,7 @@ typedef struct {
     uint32_t out_mask;      // vertex: output varyings; fragment: render targets written
     bool writes_depth, uses_discard, writes_point_size;
     bool uses_gmem;         // global memory access: bind the guest heap at GMEM_BUFFER_INDEX
+    bool every_case;        // BRX not read as jump tables: every instruction a case of the switch (slow to build)
     bool uses_gmem_map;     // (GLSL compute only) gmem loads look their address up in GMap (uniform, binding
                             // GMAP_BUFFER_INDEX) and read GFast (storage, GFAST_BUFFER_INDEX) - a device-local copy of the
                             // dispatch's storage buffers - when found, stores too (copied back after the dispatch).

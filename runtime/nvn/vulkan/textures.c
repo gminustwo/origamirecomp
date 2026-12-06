@@ -1559,6 +1559,14 @@ uint32_t vk_render_layers(NvnTexture *t, const NvnTextureView *v, bool has_view)
     return ly0 + nly > b->layers ? b->layers - ly0 : nly;
 }
 
+// A view that reads a depth-stencil texture's stencil: its depth-stencil mode set to STENCIL (1; NVN's DEPTH is 0)
+bool vk_view_is_stencil(const NvnTexture *t, const NvnTextureView *v, bool has_view) {
+    static int off = -1;  // (test) LARECOMP_NO_STENCIL_VIEW=1: the depth, as before 2026-12-02
+    if (off < 0) off = getenv("LARECOMP_NO_STENCIL_VIEW") != NULL;
+    return !off && t && has_view && v && (v->setmask & 16) && v->ds_mode == 1 && renderer_format_is_depth(t->format) &&
+           renderer_format_has_stencil(t->format);
+}
+
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype) {
     TexBackend *b = vk_tex(t, render);
     if (!has_view) v = NULL;
@@ -1589,6 +1597,9 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         return vk_image_view(b, type, fmt, lv0, 1, ly0, 1, IDENTITY, b->aspect);
     }
     VkImageAspectFlags aspect = b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : b->aspect;
+    // (a view whose depth-stencil mode is STENCIL reads the stencil: the shader takes it as an unsigned int texture,
+    // translate.c tex_stencil / exec.c stencil_slots)
+    if (vk_view_is_stencil(t, v, has_view)) aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
     VkComponentMapping sw = IDENTITY;
     if (!(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && b->samples == 1) {
         const uint8_t *s = v && (v->setmask & 8) ? v->swizzle : t->swizzle;

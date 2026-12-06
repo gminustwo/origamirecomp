@@ -1041,6 +1041,8 @@ static struct {
     uint32_t channel_mask;
     uint8_t color_state[4], ds[8], ms[0x18], poly[4];
     float poly_offset[3];
+    bool depth_bounds_on;  // nvnCommandBufferSetDepthBounds: the test, and its range of stored depths
+    float depth_bounds[2];
     uint32_t attrib[16];
     int nattrib;
     uint32_t stream[16][2];
@@ -1251,7 +1253,7 @@ void vk_debug_capture_dir(const char *dir) {
 // LARECOMP_VK_STATE_FILTER=0: every draw sets everything, as before.
 enum { SS_PIPE = 1 << 0, SS_DT = 1 << 1, SS_DW = 1 << 2, SS_DOP = 1 << 3, SS_STEN = 1 << 4, SS_SFACE0 = 1 << 5, SS_SFACE1 = 1 << 6,
        SS_BC = 1 << 7, SS_CULL = 1 << 8, SS_FF = 1 << 9, SS_TOPO = 1 << 10, SS_PRE = 1 << 11, SS_DBE = 1 << 12, SS_DB = 1 << 13,
-       SS_VP = 1 << 14, SS_SC = 1 << 15, SS_IB = 1 << 16, SS_RD = 1 << 17 };
+       SS_VP = 1 << 14, SS_SC = 1 << 15, SS_IB = 1 << 16, SS_RD = 1 << 17, SS_DBT = 1 << 18, SS_DBV = 1 << 19 };
 static struct {
     uint32_t known;  // SS_* bits: the value below is what the command buffer has
     uint32_t vb_known;  // per vertex binding
@@ -1259,7 +1261,8 @@ static struct {
     VkBool32 dt, dw, sten, pre, dbe, rd;
     VkCompareOp dop;
     uint32_t sface[2][7];  // fail, pass, depth fail, compare, compare mask, write mask, reference
-    float bc[4], db[3];
+    float bc[4], db[3], dbv[2];
+    VkBool32 dbt;
     VkCullModeFlags cull;
     VkFrontFace ff;
     VkPrimitiveTopology topo;
@@ -1700,7 +1703,9 @@ static const VkDynamicState DYN[] = {
     VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
     VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
     VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,
-    VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE, VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE};
+    VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE, VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE, VK_DYNAMIC_STATE_DEPTH_BOUNDS,
+    VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE};  // (without extended dynamic state compat.c keeps those up to stencil
+                                                 // reference: the depth bounds' values, its test then off)
 #define NDYN (sizeof DYN / sizeof DYN[0])
 
 // Fixed-function state that isn't part of a pipeline is set explicitly on every bind (it persists across pipelines).
@@ -1718,6 +1723,10 @@ static void dyn_defaults(VkCommandBuffer cb) {
     vkCmdSetDepthTestEnable(cb, VK_FALSE);
     vkCmdSetDepthWriteEnable(cb, VK_FALSE);
     vkCmdSetDepthCompareOp(cb, VK_COMPARE_OP_ALWAYS);
+    if (g_vk.depth_bounds) {  // (not on every device: OpenGL's has no vkCmdSetDepthBounds)
+        vkCmdSetDepthBounds(cb, 0.0f, 1.0f);
+        if (g_vk.eds) vkCmdSetDepthBoundsTestEnable(cb, VK_FALSE);
+    }
     vkCmdSetStencilTestEnable(cb, VK_FALSE);
     vkCmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_AND_BACK, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
                       VK_COMPARE_OP_ALWAYS);
@@ -2056,6 +2065,13 @@ static void translate_program(void *arg) {
     override_glsl(&p->fi->msl, p->code[1], "fs");
     if (p->has_gs) override_glsl(&p->gi->msl, p->code[2], "gs");  // (emulated: inside the vs source)
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
+    {   // (a translation slow to build: in the log, so a hitch from one can be told apart)
+        static _Atomic int nlog;
+        for (int i = 0; i < 2; i++)
+            if ((i ? p->fi : p->vi)->every_case && atomic_fetch_add(&nlog, 1) < 10)
+                LOG("[shader] %s code %llx: indirect jumps not read as jump tables - every instruction a case, slow to "
+                    "build\n", i ? "fragment" : "vertex", (unsigned long long)p->code[i]);
+    }
     save_glsl(p->vi->msl, p->code[0], "vs");
     save_glsl(p->fi->msl, p->code[1], "fs");
     if (p->has_gs) save_glsl(p->gi->msl, p->code[2], "gs");
@@ -2848,6 +2864,19 @@ static void rec_note(void *ctx, uint32_t type, const uint8_t *p, uint32_t size) 
 }
 
 static bool rec_ready;  // vk_shader_record_init found or made the record
+// compute programs' record (cache/compute.bin): its entries' layout here, the rest with the compute code below
+typedef struct {  // a compute program's record, then its code (len bytes)
+    uint64_t ckey;
+    ShaderKey key;      // as compute_program made it (cb1_at: where its jump tables are)
+    uint32_t local[3];  // the workgroup's size (NVN control section 0x748)
+    uint32_t smem;      // its shared memory in bytes (0x754)
+    uint32_t len, zero;
+} RecCs;
+#define CS_REC_SIZE ((uint32_t)sizeof(RecCs))
+static void cs_rec_init(bool put_aside);
+static int cs_preload(void);
+static int cs_preload_count(int *built);
+static void cs_list_seed(const uint8_t *b, size_t n, uint32_t ncs, char **files, uint32_t nfiles, void *gf);
 
 // At start (ui_window_init): what the record has, its file opened to append to. A cut-off end (the process ended
 // in a write) is dropped, another build's layout starts a new record.
@@ -2855,12 +2884,14 @@ void vk_shader_record_init(void) {
     if (getenv("LARECOMP_NO_SHADER_RECORD")) return;
     mkdir("cache", 0755);
     struct stat sb;
-    if (stat(REC_MARKER, &sb) == 0) {  // (the process ended inside the last pre-load: don't do that again)
+    bool put_aside = stat(REC_MARKER, &sb) == 0;
+    if (put_aside) {  // (the process ended inside the last pre-load: don't do that again)
         LOG("[shader] the last shader pre-load didn't finish: its record is put aside (%s) and a new one starts\n",
             REC_BAD_PATH);
         plat_replace_file(REC_PATH, REC_BAD_PATH);
         remove(REC_MARKER);
     }
+    cs_rec_init(put_aside);
     size_t n;
     uint8_t *b = read_file(REC_PATH, &n);
     size_t good = b ? rec_parse(b, n, rec_note, NULL) : 0;
@@ -3009,11 +3040,37 @@ static const char shader_list_b64[] =
 #include "../shader_list.inc"
     ;
 #define LIST_MAGIC 0x4C535250u  // "PRSL"
-#define LIST_VERSION 1
+#define LIST_VERSION 2  // (2: compute programs after the pipelines - cs_size, ncs)
 #define LIST_DONE "cache/shader_list.done"
-typedef struct { uint32_t magic, version, key_size, prog_size, pipe_size, nfiles, nprogs, npipes; } ListHdr;
+typedef struct { uint32_t magic, version, key_size, prog_size, pipe_size, nfiles, nprogs, npipes, cs_size, ncs; } ListHdr;
 typedef struct { uint16_t file, kind; uint32_t outer_size; uint64_t outer_off; uint32_t inner_off, code_off; } ListLoc;
 static atomic_int seed_done, seed_total;  // (the start screen's progress: programs looked at / to look at)
+
+// A list program recorded before its stages' jump tables were read (pre_old_tables would leave it out): its keys given
+// them now - the constants start at the code's end rounded up to 256 bytes (as with_jump_tables finds them in every
+// TTYD stage with tables), the tables read from the game file's bytes after the code (avail) - and its ckey made again,
+// as get_program makes it in play. False: nothing to do (no stage without them that has them now, or they don't fit).
+static bool list_rekey(RecProg *r, uint8_t *const code[3], const uint32_t avail[3]) {
+    static const int stage[2] = {STAGE_VERTEX, STAGE_FRAGMENT};
+    RecProg n = *r;
+    bool changed = false;
+    for (int i = 0; i < 2; i++) {
+        ShaderKey *k = i == 0 ? &n.vkey : &n.fkey;
+        if (k->cb1_at || !code[i]) continue;
+        uint32_t ext = maxwell_jump_tables(code[i], n.len[i], stage[i]);
+        size_t c1 = ((size_t)n.len[i] + 255) & ~(size_t)255;
+        if (!ext || c1 / 256 > 0xFFFF || c1 + ext > avail[i]) continue;
+        k->cb1_at = (uint16_t)(c1 / 256);
+        size_t len = maxwell_code_size(code[i], c1 + ext, stage[i], k);
+        if (len != c1 + ext) { k->cb1_at = 0; continue; }
+        n.len[i] = (uint32_t)len;
+        changed = true;
+    }
+    if (!changed) return false;
+    n.ckey = prog_ckey(&n, (const uint8_t *const *)code);
+    *r = n;
+    return true;
+}
 
 typedef struct GameFiles GameFiles;  // (services/fs.c)
 GameFiles *game_files_open(void);
@@ -3111,7 +3168,8 @@ static void shader_list_seed(void) {
     free(z), free(text);
     ListHdr lh;
     if (!b || n < sizeof lh || (memcpy(&lh, b, sizeof lh), lh.magic != LIST_MAGIC) || lh.version != LIST_VERSION ||
-        lh.key_size != sizeof(ShaderKey) || lh.prog_size != sizeof(RecProg) || lh.pipe_size != sizeof(RecPipe)) {
+        lh.key_size != sizeof(ShaderKey) || lh.prog_size != sizeof(RecProg) || lh.pipe_size != sizeof(RecPipe) ||
+        lh.cs_size != CS_REC_SIZE) {
         LOG("[shader] shipped shader list: not this build's layout - not used\n");
         free(b);
         return;
@@ -3139,9 +3197,9 @@ static void shader_list_seed(void) {
         if (at + 2 + l <= n) memcpy(files[i], b + at + 2, l);
         at += 2 + l;
     }
-    typedef struct { RecProg r; ListLoc loc[3]; uint8_t *code[3]; bool want; } ListProg;
+    typedef struct { RecProg r; ListLoc loc[3]; uint8_t *code[3]; uint32_t avail[3]; bool want, had; } ListProg;
     ListProg *lp = calloc(lh.nprogs + 1, sizeof *lp);
-    int nwant = 0, have_already = 0, other_device = 0;
+    int nwant = 0, nnew = 0, have_already = 0, other_device = 0;  // (nwant: the code to read; nnew: not recorded)
     for (uint32_t i = 0; i < lh.nprogs && at + sizeof(RecProg) <= n; i++) {
         memcpy(&lp[i].r, b + at, sizeof(RecProg));
         at += sizeof(RecProg);
@@ -3153,10 +3211,12 @@ static void shader_list_seed(void) {
         pthread_mutex_lock(&rec_lock);
         bool had = set_has(&rec_progs, lp[i].r.ckey);
         pthread_mutex_unlock(&rec_lock);
-        lp[i].want = fits && !had;
-        nwant += lp[i].want, have_already += had, other_device += !fits;
+        // (one recorded before its jump tables were read, maybe - list_rekey: looked at again, from the game files)
+        lp[i].had = had;
+        lp[i].want = fits && (!had || !lp[i].r.vkey.cb1_at || !lp[i].r.fkey.cb1_at);
+        nwant += lp[i].want, nnew += lp[i].want && !had, have_already += had, other_device += !fits;
     }
-    atomic_store(&seed_total, nwant);
+    atomic_store(&seed_total, nnew);
     // the code of the programs to add, by location: each asset inflated once, each stream in it once
     ListRef *refs = malloc((size_t)(nwant * 3 + 1) * sizeof *refs);
     int nrefs = 0;
@@ -3187,8 +3247,10 @@ static void shader_list_seed(void) {
             ListProg *p = &lp[refs[i].prog];
             uint32_t len = p->r.len[refs[i].stage];
             if (L->code_off <= outer_n && len <= outer_n - L->code_off && len > 0x80) {
-                p->code[refs[i].stage] = malloc(len);
-                memcpy(p->code[refs[i].stage], outer + L->code_off, len);
+                size_t avail = outer_n - L->code_off < (size_t)len + 0x10000 ? outer_n - L->code_off : (size_t)len + 0x10000;
+                p->code[refs[i].stage] = malloc(avail);
+                memcpy(p->code[refs[i].stage], outer + L->code_off, avail);
+                p->avail[refs[i].stage] = (uint32_t)avail;
             }
             continue;
         }
@@ -3200,19 +3262,28 @@ static void shader_list_seed(void) {
         ListProg *p = &lp[refs[i].prog];
         uint32_t len = p->r.len[refs[i].stage];
         if (inner && L->code_off <= inner_n && len <= inner_n - L->code_off && len > 0x80) {
-            p->code[refs[i].stage] = malloc(len);
-            memcpy(p->code[refs[i].stage], inner + L->code_off, len);
+            size_t avail = inner_n - L->code_off < (size_t)len + 0x10000 ? inner_n - L->code_off : (size_t)len + 0x10000;
+            p->code[refs[i].stage] = malloc(avail);
+            memcpy(p->code[refs[i].stage], inner + L->code_off, avail);
+            p->avail[refs[i].stage] = (uint32_t)avail;
         }
     }
     free(outer), free(inner), free(refs);
     // each program whose code was all found and has its hash: into the record, then the pipelines of those it has
-    int added = 0, missing = 0, pipes_added = 0, pipes_skipped = 0;
+    int added = 0, missing = 0, pipes_added = 0, pipes_skipped = 0, rekeyed = 0;
+    uint64_t *old_ck = malloc((lh.nprogs + 1) * sizeof *old_ck), *new_ck = malloc((lh.nprogs + 1) * sizeof *new_ck);
     for (uint32_t i = 0; i < lh.nprogs; i++) {
         ListProg *p = &lp[i];
         if (!p->want) continue;
         bool all = true;
         for (int s = 0; s < p->r.nstages; s++) all = all && p->code[s];
         if (all && prog_ckey(&p->r, (const uint8_t *const *)p->code) == p->r.ckey) {
+            uint64_t was = p->r.ckey;
+            if (list_rekey(&p->r, p->code, p->avail)) old_ck[rekeyed] = was, new_ck[rekeyed++] = p->r.ckey;
+            else if (p->had) {  // (recorded already, and as it is now)
+                for (int s = 0; s < 3; s++) free(p->code[s]);
+                continue;
+            }
             ProgIn in = {.r = p->r, .owned = false};
             for (int s = 0; s < 3; s++) in.code[s] = p->code[s];
             pthread_mutex_lock(&rec_lock);
@@ -3227,6 +3298,8 @@ static void shader_list_seed(void) {
     for (uint32_t i = 0; i < lh.npipes && at + sizeof(RecPipe) <= n; i++, at += sizeof(RecPipe)) {
         RecPipe r;
         memcpy(&r, b + at, sizeof r);
+        for (int k = 0; k < rekeyed; k++)  // (a program looked at again: its pipelines are the new one's)
+            if (r.ckey == old_ck[k]) { r.ckey = new_ck[k]; break; }
         pthread_mutex_lock(&rec_lock);
         bool ours = set_has(&rec_progs, r.ckey);
         pthread_mutex_unlock(&rec_lock);
@@ -3243,15 +3316,21 @@ static void shader_list_seed(void) {
         if (has_twin) pipes_added += list_pipe_add(&twin);
         pthread_mutex_unlock(&rec_lock);
     }
+    if (at <= n) cs_list_seed(b + at, n - at, lh.ncs, files, lh.nfiles, gf);  // (then its compute programs)
     for (uint32_t i = 0; i < lh.nfiles; i++) free(files[i]);
     free(files), free(lp), free(b);
     game_files_close(gf);
     LOG("[shader] shipped shader list: %d programs added from the game files (%d recorded already, %d for another kind "
-        "of device, %d not found), %d pipelines added (%d this device can't build); %.0f MB inflated in %.1f s\n",
-        added, have_already, other_device, missing, pipes_added, pipes_skipped, inflated / 1e6, (plat_now_ns() - t0) / 1e9);
+        "of device, %d not found; %d with jump tables read now), %d pipelines added (%d this device can't build); %.0f MB "
+        "inflated in %.1f s\n", added, have_already, other_device, missing, rekeyed, pipes_added, pipes_skipped,
+        inflated / 1e6, (plat_now_ns() - t0) / 1e9);
+    free(old_ck), free(new_ck);
 }
 
-void vk_preload_seed_progress(int *done, int *total) { *done = atomic_load(&seed_done), *total = atomic_load(&seed_total); }
+void vk_preload_seed_progress(int *done, int *total) {  // (programs looked at again count too: no more than all)
+    *done = atomic_load(&seed_done), *total = atomic_load(&seed_total);
+    if (*done > *total) *done = *total;
+}
 
 static void *preload_thread(void *arg) {
     (void)arg;
@@ -3316,31 +3395,33 @@ static void *preload_thread(void *arg) {
     }
     free(seen.v);
     free(pp.pipes);
-    atomic_store(&pre_total, pre_n + npipes);
+    int ncs = cs_preload();  // (the compute programs: translated, their builds queued - before the graphics ones)
+    atomic_store(&pre_total, pre_n + npipes + ncs);
     atomic_store(&pre_published, true);
-    LOG("[shader] pre-loading %d programs, %d pipelines\n", pre_n, npipes);
+    LOG("[shader] pre-loading %d programs, %d pipelines, %d compute programs\n", pre_n, npipes, ncs);
     // translated here one by one (the translator isn't re-entrant), compiled and built on the workers
     for (int i = 0; i < pre_n; i++) {
         Prog *t = pre_all[i]->prog;
         translate_program(t);
         if (atomic_load(&t->state) == 2)  // (translation failed: no compile, its pipelines go too)
             for (int j = 0; j < pre_all[i]->npipes; j++) atomic_store(&pre_all[i]->pipes[j]->state, 2);
-        if (i % 16 == 0) atomic_store(&pre_done, preload_count());
+        if (i % 16 == 0) atomic_store(&pre_done, preload_count() + cs_preload_count(NULL));
     }
     uint64_t t1 = plat_now_ns();
     int d;
-    while ((d = preload_count()) < pre_n + npipes) {
+    while ((d = preload_count() + cs_preload_count(NULL)) < pre_n + npipes + ncs) {
         atomic_store(&pre_done, d);
         plat_sleep_until_ns(plat_now_ns() + 10000000);
     }
     atomic_store(&pre_done, d);
-    int bad_progs = 0, built = 0;
+    int bad_progs = 0, built = 0, cs_built = 0;
     for (int i = 0; i < pre_n; i++) {
         bad_progs += atomic_load(&pre_all[i]->prog->state) != 1;
         for (int j = 0; j < pre_all[i]->npipes; j++) built += atomic_load(&pre_all[i]->pipes[j]->state) == 1;
     }
-    LOG("[shader] pre-loaded in %.1f s (translated in %.1f s): %d programs (%d failed), %d of %d pipelines built\n",
-        (plat_now_ns() - t0) / 1e9, (t1 - t0) / 1e9, pre_n, bad_progs, built, npipes);
+    cs_preload_count(&cs_built);
+    LOG("[shader] pre-loaded in %.1f s (translated in %.1f s): %d programs (%d failed), %d of %d pipelines built, %d of "
+        "%d compute programs\n", (plat_now_ns() - t0) / 1e9, (t1 - t0) / 1e9, pre_n, bad_progs, built, npipes, cs_built, ncs);
     remove(REC_MARKER);
     atomic_store(&pre_running, false);
     atomic_store(&vk_save_soon, true);  // (device.c pc_saver: what it built into the pipeline cache's file)
@@ -3423,6 +3504,28 @@ static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
     uint32_t tic = h & 0xFFFFF;
     if (!h || !st.tpool || tic >= (uint32_t)st.tpool->count) return NULL;
     return ((NvnTexEntry *)st.tpool->entries)[tic].tex;
+}
+
+// A stage's texture slots bound to a depth-stencil texture's stencil (textures.c vk_view_is_stencil: the view's
+// depth-stencil mode) marked in its key (ShaderKey.attr_kind = TEX_KIND_STENCIL: translate.c tex_stencil reads them
+// as unsigned int textures). TTYD's light mask reads the stencil so. true: one is.
+static bool stencil_slots(int stage, const ShaderInfo *si, ShaderKey *k) {
+    if (!si || !st.tpool) return false;
+    bool any = false;
+    int n = si->ntex < 32 ? si->ntex : 32;
+    for (int i = 0; i < n; i++) {
+        uint64_t h = shader_tex_handle(stage, &si->tex[i]);
+        uint32_t tic = h & 0xFFFFF;
+        if (!h || tic >= (uint32_t)st.tpool->count) continue;
+        const NvnTexEntry *e = &((const NvnTexEntry *)st.tpool->entries)[tic];
+        if (vk_view_is_stencil(e->tex, &e->view, e->has_view)) {
+            k->attr_kind[i] = TEX_KIND_STENCIL;
+            any = true;
+            static int said;
+            if (!said++) LOG("[vk] a shader reads a depth-stencil texture's stencil (%ux%u, slot %d)\n", e->tex->width, e->tex->height, i);
+        }
+    }
+    return any;
 }
 
 static bool is_attachment(NvnTexture *t) {
@@ -4031,13 +4134,16 @@ static bool gmem_want(uint64_t *lo, uint64_t *hi) {
     }
     if (h <= l) return false;  // (no heap yet, or pools past it)
     uint64_t cap = g_vk.max_alloc & ~0xFFFFull;
+    uint64_t reach = g_vk.max_sbuf_range ? (g_vk.max_sbuf_range + 1) & ~0xFFFFull : 0;  // (no more than shaders reach:
+    if (reach && (!cap || reach < cap)) cap = reach;                                     // gmem_reach)
     if (cap && h - l > cap) {
         // (windowed, not macOS) the top: the pools; else the bottom (shaders address the heap from its start; macOS
         // as before: a window there only grows, from the top down - gmem_grow keeps the old one past this size)
         if (gmem_windowed() && !GMEM_WINDOW) l = h - cap;
         else h = l + cap;
         static bool said;
-        if (!said) said = true, LOG("[vk] guest heap import limited to %llu MB (the device's largest allocation): heap +%llu MB "
+        if (!said) said = true, LOG("[vk] guest heap import limited to %llu MB (the device's largest allocation or storage "
+                                    "buffer range): heap +%llu MB "
                                     "to +%llu MB\n", (unsigned long long)((h - l) >> 20), (unsigned long long)(l >> 20),
                                     (unsigned long long)(h >> 20));
     }
@@ -4046,6 +4152,19 @@ static bool gmem_want(uint64_t *lo, uint64_t *hi) {
 }
 
 static uint64_t gmem_tried_lo, gmem_tried_hi;  // the window last attempted (gmem_info: not again and again)
+
+// How much of the window shaders reach: its size, but at most the device's storage buffer range (NVIDIA: 4 GB - 1).
+// TTYD's window grows to exactly 4 GB when the Glitz Pit arena loads; a 4 GB descriptor is past that limit and
+// every read through it came back zero - the material table too, so Mario and his partner were lit by nothing there
+// (black, 2026-12-02). Kept to a 4-byte multiple: the last word of a 4 GB window stays out of reach.
+static uint64_t gmem_reach(void) {
+    uint64_t lim = g_vk.max_sbuf_range ? g_vk.max_sbuf_range & ~3ull : gmem_size;
+    if (gmem_size <= lim) return gmem_size;
+    static bool said;
+    if (!said) said = true, LOG("[vk] shader global memory: %llu MB window, shaders reach %llu bytes of it (the device's "
+                                "storage buffer range)\n", (unsigned long long)(gmem_size >> 20), (unsigned long long)lim);
+    return lim;
+}
 
 static bool gmem_touched;  // (a mirror) work recorded since the last gmem_mirror_sync reads or writes it
 static VkDescriptorBufferInfo gmem_info(void) {
@@ -4071,9 +4190,11 @@ static VkDescriptorBufferInfo gmem_info(void) {
     }
     // (macOS: only the first window is made here, with draws recorded - gmem_grow grows it, between command lists)
     if (!off && !(GMEM_WINDOW && gmem_buf) && gmem_want(&lo, &hi) && (!gmem_buf || lo < gmem_base || hi > gmem_base + gmem_size)) {
-        if (gmem_buf) {  // (a window only grows: what it covered stays covered)
+        if (gmem_buf) {  // (a window only grows: what it covered stays covered - up to what shaders reach, the top kept)
             if (gmem_base < lo) lo = gmem_base;
             if (gmem_base + gmem_size > hi) hi = gmem_base + gmem_size;
+            uint64_t reach = g_vk.max_sbuf_range ? (g_vk.max_sbuf_range + 1) & ~0xFFFFull : 0;
+            if (reach && hi - lo > reach) lo = hi - reach;
         }
         if ((lo != gmem_tried_lo || hi != gmem_tried_hi) && (gmem_tried_lo = lo, gmem_tried_hi = hi, !gmem_import(lo, hi - lo))) {
             if (!gmem_buf) {
@@ -4097,7 +4218,7 @@ static VkDescriptorBufferInfo gmem_info(void) {
             said = true, LOG("[vk] the game's memory pools (heap +%llu MB to +%llu MB) reach outside the heap window "
                              "(+%llu MB to +%llu MB)\n", (unsigned long long)(pl >> 20), (unsigned long long)(ph >> 20),
                              (unsigned long long)(gmem_base >> 20), (unsigned long long)((gmem_base + gmem_size) >> 20));
-        return (VkDescriptorBufferInfo){gmem_buf, 0, gmem_size};
+        return (VkDescriptorBufferInfo){gmem_buf, 0, gmem_reach()};
     }
     static uint32_t zero[1024];
     VkSpan s = vk_transient_copy(zero, sizeof zero, 256);
@@ -4881,7 +5002,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         if (b->binding == GMAP_BUFFER_INDEX) {  // (compute) this dispatch's fast-copy table: gfast_prepare
             bi[n] = ubo_span(vk_transient_copy(gmap_tab, sizeof gmap_tab, 256), sizeof gmap_tab);
         } else if (b->binding == GBASE_BUFFER_INDEX) {  // the heap window binding 17 holds (gmem_info, above): where, how big
-            uint64_t gsz = gmem_buf ? gmem_size : 0;  // (64-bit: offset .x/.z, size .y/.w - translate.c)
+            uint64_t gsz = gmem_buf ? gmem_reach() : 0;  // (64-bit: offset .x/.z, size .y/.w - translate.c)
             uint32_t gb[4] = {(uint32_t)gmem_base, (uint32_t)gsz, (uint32_t)(gmem_base >> 32), (uint32_t)(gsz >> 32)};
             bi[n] = ubo_span(vk_transient_copy(gb, sizeof gb, 256), sizeof gb);
         } else if (b->binding == XFB_MAP_INDEX) {  // (transform feedback) the capture's layout: xfb_layout
@@ -4898,7 +5019,223 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
 }
 
 // ================================================================== compute
-typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3]; bool said_skip; int waits; } CsProg;
+typedef struct CsIn CsIn;
+typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3]; bool said_skip; int waits; CsIn *in; uint64_t in_addr; } CsProg;
+
+// ---- compute programs recorded (cache/compute.bin) and pre-built
+// As the graphics programs' record (cache/shaders.bin, above): each compute program's inputs - its code as far as the
+// translator reads it (jump tables too), the key, the workgroup's size and shared memory - appended once it builds;
+// the pre-load translates and builds them all on the start screen, and compute_program takes the built one when the
+// game's has the same code and key. Until now a compute program was built the first time it ran, and TTYD's light
+// culling has variants met mid-game: one new as Grubba's scene began took 0.43 s, the arena nearly black meanwhile
+// (dispatch_compute now waits instead: a hitch). A file of its own: an older build stops reading shaders.bin at a record
+// type it doesn't know, and drops the rest. The shipped shader list adds the ones it names (cs_list_seed).
+#define CSREC_PATH "cache/compute.bin"
+#define CSREC_BAD_PATH "cache/compute.bad.bin"
+#define CSREC_MAGIC 0x31534352u  // "RCS1"
+#define CSREC_VERSION 1
+enum { REC_CS = 'C' };
+typedef struct { uint32_t magic, version, key_size, rec_size; } CsFileHdr;  // (then records: RecHdr, RecCs, code)
+struct CsIn { RecCs r; uint8_t *code; };  // (code: a copy)
+
+static uint64_t cs_ckey(const RecCs *r, const uint8_t *code) {  // (the inputs' hash: key, workgroup, code)
+    uint64_t h = hash_words(0x452821E638D01377ull, &r->key, sizeof r->key);
+    h = hash_words(h, r->local, sizeof r->local);
+    h = hash_words(h ^ r->smem, code, r->len);
+    return h ? h : 1;
+}
+
+static pthread_mutex_t cs_rec_lock = PTHREAD_MUTEX_INITIALIZER;
+static FILE *cs_rec_file;
+static U64Set cs_rec_set;  // the ckeys it has
+
+static bool cs_rec_valid(const RecHdr *h, const uint8_t *p) {
+    if (h->type != REC_CS || h->size < sizeof(RecCs)) return false;
+    RecCs r;
+    memcpy(&r, p, sizeof r);
+    if (!r.ckey || r.len < 16 || r.len > 0x90000 || sizeof r + r.len != h->size) return false;
+    return hash_words(hash_words(0, p, sizeof r), p + sizeof r, r.len) == h->sum;
+}
+
+typedef void (*CsRecFn)(void *ctx, const RecCs *r, const uint8_t *code);
+static size_t cs_rec_parse(const uint8_t *b, size_t n, CsRecFn fn, void *ctx) {  // (how much of it is good)
+    CsFileHdr fh;
+    if (n < sizeof fh) return 0;
+    memcpy(&fh, b, sizeof fh);
+    if (fh.magic != CSREC_MAGIC || fh.version != CSREC_VERSION || fh.key_size != sizeof(ShaderKey) || fh.rec_size != CS_REC_SIZE)
+        return 0;
+    size_t at = sizeof fh;
+    while (n - at >= sizeof(RecHdr)) {
+        RecHdr h;
+        memcpy(&h, b + at, sizeof h);
+        if (h.size > n - at - sizeof h || !cs_rec_valid(&h, b + at + sizeof h)) break;
+        RecCs r;
+        memcpy(&r, b + at + sizeof h, sizeof r);
+        if (fn) fn(ctx, &r, b + at + sizeof h + sizeof r);
+        at += sizeof h + h.size;
+    }
+    return at;
+}
+
+static void cs_rec_note(void *ctx, const RecCs *r, const uint8_t *code) { (void)ctx, (void)code; set_add(&cs_rec_set, r->ckey); }
+
+static void cs_rec_init(bool put_aside) {  // (vk_shader_record_init: the same start, the same rules)
+    if (put_aside) plat_replace_file(CSREC_PATH, CSREC_BAD_PATH);
+    size_t n;
+    uint8_t *b = read_file(CSREC_PATH, &n);
+    size_t good = b ? cs_rec_parse(b, n, cs_rec_note, NULL) : 0;
+    if (!good || good < n) {
+        if (n) LOG("[shader] compute record: %zu of its %zu bytes dropped (cut off, or another version's)\n", n - good, n);
+        FILE *f = fopen(CSREC_PATH ".tmp", "wb");
+        CsFileHdr fh = {CSREC_MAGIC, CSREC_VERSION, sizeof(ShaderKey), CS_REC_SIZE};
+        bool ok = f && (good ? fwrite(b, good, 1, f) : fwrite(&fh, sizeof fh, 1, f)) == 1;
+        if (f) ok = fclose(f) == 0 && ok;
+        if (!ok || !plat_replace_file(CSREC_PATH ".tmp", CSREC_PATH)) {
+            LOG("[shader] can't write %s: no compute record\n", CSREC_PATH);
+            free(b);
+            return;
+        }
+    }
+    free(b);
+    cs_rec_file = fopen(CSREC_PATH, "ab");
+    LOG("[shader] compute record: %zu programs\n", cs_rec_set.n);
+}
+
+static bool cs_rec_write(const RecCs *r, const uint8_t *code) {  // (once each; cs_rec_lock held)
+    if (!cs_rec_file || set_has(&cs_rec_set, r->ckey)) return false;
+    RecHdr h = {REC_CS, (uint32_t)(sizeof *r + r->len), hash_words(hash_words(0, r, sizeof *r), code, r->len)};
+    bool ok = fwrite(&h, sizeof h, 1, cs_rec_file) == 1 && fwrite(r, sizeof *r, 1, cs_rec_file) == 1 &&
+              fwrite(code, r->len, 1, cs_rec_file) == 1;
+    if (!ok || fflush(cs_rec_file)) {
+        LOG("[shader] can't write %s: the compute record stops here\n", CSREC_PATH);
+        fclose(cs_rec_file);
+        cs_rec_file = NULL;
+        return false;
+    }
+    set_add(&cs_rec_set, r->ckey);
+    return true;
+}
+
+// translated from code (the game's or a record's copy): as compute_program has always done it
+static void cs_translate(CsProg *cp, const uint8_t *code, size_t cmax, const ShaderKey *key, uint32_t smem) {
+    maxwell_gmem_base = HEAP_BASE;
+    maxwell_gmem_size = HEAP_MAX;
+    maxwell_gmem_window = gmem_windowed();
+    pthread_mutex_lock(&translate_lock);
+    maxwell_smem_size = smem;
+    cp->si = maxwell_translate(code, cmax, STAGE_COMPUTE, key);
+    pthread_mutex_unlock(&translate_lock);
+    cp->p.vi = cp->si;
+    static _Atomic int nlog;
+    if (cp->si && cp->si->every_case && atomic_fetch_add(&nlog, 1) < 10)
+        LOG("[shader] compute code %llx: indirect jumps not read as jump tables - every instruction a case, slow to "
+            "build\n", (unsigned long long)(uintptr_t)code);
+}
+
+static void build_compute(void *arg);
+
+// the pre-load's compute programs (cs_preload; fixed once published but for their states)
+typedef struct { RecCs r; uint8_t *code; CsProg *cp; } CsPre;
+static CsPre *cs_pre;
+static int cs_pre_n, cs_pre_cap;
+static atomic_bool cs_pre_published;
+
+static void cs_pre_note(void *ctx, const RecCs *r, const uint8_t *code) {
+    (void)ctx;
+    for (int i = 0; i < cs_pre_n; i++) if (cs_pre[i].r.ckey == r->ckey) return;  // (recorded twice: two processes)
+    if (cs_pre_n == cs_pre_cap) cs_pre = realloc(cs_pre, (cs_pre_cap = cs_pre_cap ? cs_pre_cap * 2 : 64) * sizeof *cs_pre);
+    CsPre *e = &cs_pre[cs_pre_n++];
+    e->r = *r;
+    e->code = malloc(r->len);  // (aligned for the translator's 64-bit reads)
+    memcpy(e->code, code, r->len);
+    e->cp = calloc(1, sizeof *e->cp);
+}
+
+static int cs_preload(void) {  // (preload_thread: each recorded compute program translated, its build queued)
+    size_t n;
+    pthread_mutex_lock(&cs_rec_lock);
+    if (cs_rec_file) fflush(cs_rec_file);
+    uint8_t *b = read_file(CSREC_PATH, &n);
+    pthread_mutex_unlock(&cs_rec_lock);
+    if (b) cs_rec_parse(b, n, cs_pre_note, NULL);
+    free(b);
+    for (int i = 0; i < cs_pre_n; i++) {
+        CsPre *e = &cs_pre[i];
+        cs_translate(e->cp, e->code, e->r.len, &e->r.key, e->r.smem);
+        memcpy(e->cp->local, e->r.local, sizeof e->cp->local);
+        if (e->cp->si->msl) run_job(build_compute, e->cp);
+        else atomic_store(&e->cp->p.state, 2);
+    }
+    atomic_store(&cs_pre_published, true);
+    return cs_pre_n;
+}
+
+static int cs_preload_count(int *built) {  // (finished, or built when asked)
+    int d = 0, ok = 0;
+    for (int i = 0; i < cs_pre_n; i++) {
+        int st_ = atomic_load(&cs_pre[i].cp->p.state);
+        d += st_ != 0, ok += st_ == 1;
+    }
+    if (built) *built = ok;
+    return d;
+}
+
+// the pre-loaded program with these inputs (one still building too: the dispatch waits for it)
+static CsProg *cs_pre_find(const RecCs *r, const uint8_t *code) {
+    if (!r->ckey || !atomic_load(&cs_pre_published)) return NULL;
+    for (int i = 0; i < cs_pre_n; i++) {
+        CsPre *e = &cs_pre[i];
+        if (e->r.ckey == r->ckey && e->r.len == r->len && e->r.smem == r->smem &&
+            !memcmp(e->r.local, r->local, sizeof r->local) && !memcmp(&e->r.key, &r->key, sizeof r->key) &&
+            !memcmp(e->code, code, r->len) && atomic_load(&e->cp->p.state) != 2)
+            return e->cp;
+    }
+    return NULL;
+}
+
+// The shipped list's compute section (shader_list_seed, after its pipelines): ncs x {RecCs, ListLoc}. Each one this
+// player's record doesn't have: its code from the game's files (one archive unpacked at a time), checked against its
+// ckey, into the record - the pre-load then builds it.
+static void cs_list_seed(const uint8_t *b, size_t n, uint32_t ncs, char **files, uint32_t nfiles, void *gfv) {
+    GameFiles *gf = gfv;
+    size_t each = sizeof(RecCs) + sizeof(ListLoc);
+    int added = 0, had = 0, missing = 0;
+    uint8_t *data = NULL;
+    size_t data_n = 0;
+    int data_file = -1, data_kind = -1;
+    for (uint32_t i = 0; i < ncs && (size_t)(i + 1) * each <= n; i++) {
+        RecCs r;
+        ListLoc L;
+        memcpy(&r, b + i * each, sizeof r);
+        memcpy(&L, b + i * each + sizeof r, sizeof L);
+        pthread_mutex_lock(&cs_rec_lock);
+        bool have = set_has(&cs_rec_set, r.ckey);
+        pthread_mutex_unlock(&cs_rec_lock);
+        if (have) { had++; continue; }
+        if (L.file >= nfiles || (L.kind != 0 && L.kind != 2)) { missing++; continue; }
+        if (data_file != L.file || data_kind != L.kind) {  // (TTYD's: kind 2, a .bfsha.zst whole)
+            free(data);
+            data = NULL, data_n = 0, data_file = L.file, data_kind = L.kind;
+            int64_t fsz = game_files_size(gf, files[L.file]);
+            uint8_t *raw = fsz > 0x20 ? malloc((size_t)fsz) : NULL;
+            if (raw && game_files_read(gf, files[L.file], 0, raw, (uint64_t)fsz)) {
+                if (L.kind == 2) data = zstd_whole(raw, (size_t)fsz, &data_n), free(raw);
+                else data = raw, data_n = (size_t)fsz;
+            } else free(raw);
+        }
+        if (!data || L.code_off > data_n || r.len > data_n - L.code_off) { missing++; continue; }
+        uint8_t *code = malloc(r.len);
+        memcpy(code, data + L.code_off, r.len);
+        if (cs_ckey(&r, code) == r.ckey) {
+            pthread_mutex_lock(&cs_rec_lock);
+            added += cs_rec_write(&r, code);
+            pthread_mutex_unlock(&cs_rec_lock);
+        } else missing++;
+        free(code);
+    }
+    free(data);
+    LOG("[shader] shipped shader list: %d compute programs added (%d recorded already, %d not found)\n", added, had, missing);
+}
 
 static void build_compute(void *arg) {
     CsProg *cp = arg;
@@ -4917,12 +5254,22 @@ static void build_compute(void *arg) {
                                                 .pSpecializationInfo = &spec},
                                       .layout = cp->p.layout};
     uint64_t t0 = SDL_GetTicksNS();
+    static int slow_ms = -1;  // (test) LARECOMP_SLOW_CS_MS=<ms>: each compute build that much longer (dispatch_compute's wait)
+    if (slow_ms < 0) slow_ms = getenv("LARECOMP_SLOW_CS_MS") ? atoi(getenv("LARECOMP_SLOW_CS_MS")) : 0;
+    if (slow_ms > 0) plat_sleep_until_ns(plat_now_ns() + (uint64_t)slow_ms * 1000000);
     VkResult r = vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &cp->pipe);
     atomic_fetch_add(&stat_compiles, 1);
+    if (cp->in) {  // (a new one: into the record once it builds)
+        pthread_mutex_lock(&cs_rec_lock);
+        if (r == VK_SUCCESS) cs_rec_write(&cp->in->r, cp->in->code);
+        pthread_mutex_unlock(&cs_rec_lock);
+        free(cp->in->code), free(cp->in), cp->in = NULL;
+    }
     atomic_store(&cp->p.state, r == VK_SUCCESS ? 1 : 2);
     if (r != VK_SUCCESS) LOG("[compute] pipeline failed: %d\n", r);
     double ms = (SDL_GetTicksNS() - t0) / 1e6;
-    if (ms > 200) LOG("[compute] slow pipeline build: %.2f s\n", ms / 1e3);
+    if (ms > 200 && cp->in_addr) LOG("[compute] slow pipeline build: %.2f s (code %llx)\n", ms / 1e3, (unsigned long long)cp->in_addr);
+    else if (ms > 200) LOG("[compute] slow pipeline build: %.2f s (pre-load)\n", ms / 1e3);
 }
 
 // compute programs by their code's address and contents (as get_program's: issue #26); full, the oldest goes
@@ -4935,25 +5282,51 @@ static CsProg *compute_program(NvnProgram *np) {
     struct CsEnt *tab = g_cs_tab;
     int n = g_cs_n;
     for (int i = 0; i < n; i++) if (tab[i].addr == ss->code_addr && tab[i].hash == ss->code_hash) return tab[i].cp;
-    CsProg *cp = calloc(1, sizeof *cp);
     int e = n < 256 ? n : g_cs_next++ % 256;  // (a replaced one stays alive: dispatches recorded may use it)
-    tab[e].addr = ss->code_addr, tab[e].hash = ss->code_hash, tab[e].cp = cp;
-    if (n < 256) g_cs_n = n + 1;
-    maxwell_gmem_base = HEAP_BASE;
-    maxwell_gmem_size = HEAP_MAX;
-    maxwell_gmem_window = gmem_windowed();
     ShaderKey k = {0}, kj;
     k.glsl = 1;
     // its BRX jump tables read as a graphics stage's are (with_jump_tables): TTYD's light culling (Glitz Pit) has one,
     // and with every instruction a case (850 of them, two barriers among them) the driver took 25 s to build it -
     // its dispatches skipped meanwhile, and the room nearly black
     const ShaderKey *kp = with_jump_tables(&kj, &k, np, 5, STAGE_COMPUTE);
-    pthread_mutex_lock(&translate_lock);
-    // the workgroup's shared memory in bytes (NVN control section word 0x754)
-    maxwell_smem_size = ss->control ? *(const uint32_t *)(ss->control + 0x754) : 0;
-    cp->si = maxwell_translate((const uint8_t *)(uintptr_t)ss->code_addr, ss->const_offset ? ss->const_offset : 0x10000, STAGE_COMPUTE, kp);
-    pthread_mutex_unlock(&translate_lock);
-    cp->p.vi = cp->si;
+    // its inputs (as the record keeps them): the code as far as the translator reads it, the key, the workgroup's size
+    // (NVN control section words 0x748..) and shared memory in bytes (0x754)
+    const uint8_t *code = (const uint8_t *)(uintptr_t)ss->code_addr;
+    size_t cmax = ss->const_offset ? ss->const_offset : 0x10000;
+    RecCs in = {0};
+    in.key = *kp;
+    for (int i = 0; i < 3; i++) {
+        in.local[i] = ss->control ? *(const uint32_t *)(ss->control + 0x748 + 4 * i) : 1;
+        if (!in.local[i]) in.local[i] = 1;
+    }
+    in.smem = ss->control ? *(const uint32_t *)(ss->control + 0x754) : 0;
+    size_t len = maxwell_code_size(code, cmax, STAGE_COMPUTE, kp);
+    in.len = len >= 16 && len <= 0x90000 ? (uint32_t)len : 0;
+    in.ckey = in.len ? cs_ckey(&in, code) : 0;
+    CsProg *cp = cs_pre_find(&in, code);  // (pre-loaded: that one)
+    if (cp) {
+        tab[e].addr = ss->code_addr, tab[e].hash = ss->code_hash, tab[e].cp = cp;
+        if (n < 256) g_cs_n = n + 1;
+        static int nlog;
+        if (nlog++ < 20) LOG("[compute] %llx: pre-loaded\n", (unsigned long long)ss->code_addr);
+        return cp;
+    }
+    cp = calloc(1, sizeof *cp);
+    cp->in_addr = ss->code_addr;
+    tab[e].addr = ss->code_addr, tab[e].hash = ss->code_hash, tab[e].cp = cp;
+    if (n < 256) g_cs_n = n + 1;
+    cs_translate(cp, code, cmax, kp, in.smem);
+    if (in.ckey && cp->si->msl) {  // (new to the record: its inputs kept till it builds - build_compute writes them)
+        pthread_mutex_lock(&cs_rec_lock);
+        bool want = cs_rec_file && !set_has(&cs_rec_set, in.ckey);
+        pthread_mutex_unlock(&cs_rec_lock);
+        if (want) {
+            cp->in = malloc(sizeof *cp->in);
+            cp->in->r = in;
+            cp->in->code = malloc(in.len);
+            memcpy(cp->in->code, code, in.len);
+        }
+    }
     if (!cp->si->msl) {
         LOG("[compute] translate failed: %s (code %llx)\n", cp->si->error, (unsigned long long)ss->code_addr);
         if (getenv("LARECOMP_DUMP_CS")) {  // (debug) the code and control section as the game gave them
@@ -4969,19 +5342,34 @@ static CsProg *compute_program(NvnProgram *np) {
         atomic_store(&cp->p.state, 2);
         return cp;
     }
-    for (int i = 0; i < 3; i++) {
-        cp->local[i] = ss->control ? *(const uint32_t *)(ss->control + 0x748 + 4 * i) : 1;
-        if (!cp->local[i]) cp->local[i] = 1;
-    }
+    memcpy(cp->local, in.local, sizeof cp->local);
     save_glsl(cp->si->msl, ss->code_addr, "cs");
     run_job(build_compute, cp);
     return cp;
 }
 
+enum { WAIT_DRAW, WAIT_COMPUTE };  // (wait_built's budgets)
+static bool wait_built(_Atomic int *state, void *job, int kind);
+
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     snap_reason = "compute"; snapshots_invalidate(NULL);
     if (!st.program || !gx || !gy || !gz) return;
     CsProg *cp = compute_program(st.program);
+    // A compute shader still being built is waited for, not skipped: what it makes is data the frame's later passes
+    // read. TTYD's light culling has variants; one first used as Grubba's scene began took 0.43 s to build, its
+    // dispatches were skipped meanwhile and the arena went nearly black for half a second (user's Steam clip,
+    // 2026-12-02; Eden stays lit). Now a hitch the first time, once per install (the pipeline cache keeps it), and the
+    // pre-load builds the recorded ones; skipped if the build fails or the frame's 500 ms of waiting is spent
+    // (wait_built). (test) LARECOMP_CS_NO_WAIT=1: skipped as before.
+    static int no_wait = -1;
+    if (no_wait < 0) no_wait = getenv("LARECOMP_CS_NO_WAIT") != NULL;
+    if (cp && !no_wait && atomic_load(&cp->p.state) == 0) {
+        uint64_t w0 = plat_now_ns();
+        wait_built(&cp->p.state, cp, WAIT_COMPUTE);
+        double ms = (plat_now_ns() - w0) / 1e6;
+        if (ms > 30) LOG("[compute] waited %.0f ms for %llx's build (first use)\n", ms,
+                         (unsigned long long)st.program->stages[5].code_addr);
+    }
     if (cp && atomic_load(&cp->p.state) != 1 && !cp->said_skip &&
         (atomic_load(&cp->p.state) == 2 || ++cp->waits == 300)) {  // (once: why its dispatches don't run)
         cp->said_skip = true;
@@ -5715,14 +6103,30 @@ static void job_to_front(Job **head, Job **tail, pthread_mutex_t *lock, void *ar
 // Waiting for `job`'s build (state: its Prog's or Pipe's). It goes first in its queues - as the jobs of a new area's
 // first frames queue up (191 at a Phendrana door), a waited-for one sat behind all of them: 19 ms for the water
 // simulation's program there. The translation is bumped once; its compile job is queued only when the translation is
-// done, so the workers' queue is looked at again while waiting. (true: ready; failed or over 5 s: skipped after all)
-static bool wait_built(_Atomic int *state, void *job) {
-    uint64_t t0 = plat_now_ns();
+// done, so the workers' queue is looked at again while waiting. (true: ready; failed or out of time: skipped after all)
+// A frame waits so long in all: 50 ms for draws (TTYD's small targets are its paper characters, drawn into their
+// textures every frame - a part left out comes back the next), 500 ms for compute work (Grubba's light culling: 0.43 s,
+// below). Once that's spent the frame
+// goes on and its draws are left out until their builds are done: three model shaders that took 4 s each to build held
+// the game 12 s (user's session 2026-12-03; their jump tables are read now, translate.c clamp_before), and a build
+// that slow for any other reason mustn't stop the game either.
+static bool wait_built(_Atomic int *state, void *job, int kind) {
+    static const uint64_t budget_ns[2] = {50000000ull, 500000000ull};
+    static uint64_t frame_of = ~0ull, spent_ns[2];
+    static int nlog;
+    if (renderer_present_count() != frame_of) frame_of = renderer_present_count(), spent_ns[0] = spent_ns[1] = 0;
+    if (spent_ns[kind] >= budget_ns[kind]) return atomic_load(state) == 1;
+    uint64_t t0 = plat_now_ns(), stop = t0 + budget_ns[kind] - spent_ns[kind];
     if (atomic_load(state) == 0) job_to_front(&tjobs_head, &tjobs_tail, &tjobs_lock, job);
-    for (int n = 0; atomic_load(state) == 0 && plat_now_ns() - t0 < 5000000000ull; n++) {
+    for (int n = 0; atomic_load(state) == 0 && plat_now_ns() < stop; n++) {
         if (n % 4 == 0) job_to_front(&jobs_head, &jobs_tail, &jobs_lock, job);
         plat_sleep_until_ns(plat_now_ns() + 250000);
     }
+    spent_ns[kind] += plat_now_ns() - t0;
+    if (atomic_load(state) == 0 && nlog++ < 20)
+        LOG("[slow] frame %llu: a %s build still running after the frame's %.0f ms of waiting: left out until it's done\n",
+            (unsigned long long)renderer_present_count(), kind == WAIT_DRAW ? "shader" : "compute shader",
+            budget_ns[kind] / 1e6);
     extern __thread uint64_t g_blocked_ns;
     g_blocked_ns += plat_now_ns() - t0;
     static int log = -1;  // (debug) LARECOMP_LOG_WAITS=1: waits over a millisecond
@@ -5794,7 +6198,11 @@ static void draw_(CmdRec *r, bool indexed) {
     topology((uint32_t)r->x[0], &topo0, &cls0);
     if (xfb_active && xfb_layout(st.program, xfb_cur)) vkey.xfb = 1;  // (transform feedback: the capturing variant)
     Prog *pr = get_program(st.program, &vkey, &fkey, cls0);
-    if (pr && atomic_load(&pr->state) == 0 && small_targets()) wait_built(&pr->state, pr);
+    // Fragment texture slots bound to a depth-stencil texture's stencil: the variant that reads them as unsigned int
+    // textures (stencil_slots; slots are known once the program is translated - the plain variant's are the same)
+    if (pr && atomic_load(&pr->state) == 1 && pr->fi && stencil_slots(1, pr->fi, &fkey))
+        pr = get_program(st.program, &vkey, &fkey, cls0);
+    if (pr && atomic_load(&pr->state) == 0 && small_targets()) wait_built(&pr->state, pr, WAIT_DRAW);
     if (!pr || atomic_load(&pr->state) != 1) {
         if (g_debug_frame)
             LOG("[draw] SKIPPED (program %s) mode %llu count %llu prog vs=%llx fs=%llx | rt %d %p\n",
@@ -6205,7 +6613,7 @@ static void draw_(CmdRec *r, bool indexed) {
         pipe_n++;
         run_job(build_pipeline, pp);
     }
-    if (atomic_load(&pp->state) == 0 && small_targets()) wait_built(&pp->state, pp);
+    if (atomic_load(&pp->state) == 0 && small_targets()) wait_built(&pp->state, pp, WAIT_DRAW);
     if (atomic_load(&pp->state) != 1) {
         free(hud_split.idx);
         free(hud_split.inst_side);
@@ -6222,6 +6630,18 @@ static void draw_(CmdRec *r, bool indexed) {
     if (dw && st.rt.depth) dlss_note_draw(st.rt.depth, st.ds[2]);
     if (ss_need(SS_DOP, ss.dop == dop)) { ss.dop = dop; vkCmdSetDepthCompareOp(cb, dop); }
     if (ss_need(SS_STEN, ss.sten == (VkBool32)sten)) { ss.sten = sten; vkCmdSetStencilTestEnable(cb, sten); }
+    if (g_vk.depth_bounds && g_vk.eds) {  // (the depth bounds test: draws limited to what's in a range of stored
+        // depths - TTYD's decals, the Save Block's shadow among them, which without it fell on Mario under the block too
+        // (user's Steam clip, 2026-12-02). (test) LARECOMP_NO_DEPTH_BOUNDS=1: never on, as before.)
+        static int off = -1;
+        if (off < 0) off = getenv("LARECOMP_NO_DEPTH_BOUNDS") != NULL;
+        VkBool32 dbt = !off && st.depth_bounds_on && st.rt.depth;
+        if (ss_need(SS_DBT, ss.dbt == dbt)) { ss.dbt = dbt; vkCmdSetDepthBoundsTestEnable(cb, dbt); }
+        if (dbt) {
+            float lo = fminf(fmaxf(st.depth_bounds[0], 0.0f), 1.0f), hi = fminf(fmaxf(st.depth_bounds[1], 0.0f), 1.0f);
+            if (ss_need(SS_DBV, ss.dbv[0] == lo && ss.dbv[1] == hi)) { ss.dbv[0] = lo, ss.dbv[1] = hi; vkCmdSetDepthBounds(cb, lo, hi); }
+        }
+    }
     // (without extended dynamic state a pipeline with rasterizer discard baked in has no depth / stencil or blend state:
     // none of it may be set while it's bound - VUID-vkCmdDraw-None-08608. The next draw sets it again.)
     bool no_frag_state = !g_vk.eds && rd;
@@ -6969,9 +7389,21 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
             (void *)st_, st_->width, st_->height, st_->format, slv, sr[0], sr[1], sr[3], sr[4], s->width, s->height, (void *)dt, dt->width,
             dt->height, dt->format, dlv, dr[0], dr[1], dr[3], dr[4], d->width, d->height, sx0, sy0, sw, sh, dx0, dy0, dw, dh,
             (unsigned long long)flags);
+    // Mirrored copies (NVN's copy flags: 4 MIRROR_X, 8 MIRROR_Y): a blit with the destination's corners swapped. TTYD
+    // draws a character into a render target and copies it upside down into the textures its Paper Mode turn maps
+    // onto a bending mesh - as the GPU stores a picture drawn with the lower-left origin, bottom row first, against a
+    // texture's top row first. Copied straight, Mario and his partner hung upside down in the air as the turn began
+    // and ended (user report, 2026-12-03).
+    bool mx = flags & 4, my = flags & 8;
+    if (mx || my) {
+        static int said;
+        if (said < 6 && ++said)
+            LOG("[gpu] a texture copy mirrored%s%s: %ux%u f%#x -> %ux%u f%#x%s\n", mx ? " sideways" : "", my ? " upside down" : "",
+                st_->width, st_->height, st_->format, dt->width, dt->height, dt->format, said == 6 ? " (no more of these)" : "");
+    }
     // two texture objects over one image (textures.c): a copy onto the same texels changes nothing
-    if (s == d && slv == dlv && sly == dly && sx0 == dx0 && sy0 == dy0 && sw == dw && sh == dh) return;
-    if (copy_opt() && sx0 == 0 && sy0 == 0 && dx0 == 0 && dy0 == 0 && sw == (int)s->width && sh == (int)s->height && dw == (int)d->width &&
+    if (!mx && !my && s == d && slv == dlv && sly == dly && sx0 == dx0 && sy0 == dy0 && sw == dw && sh == dh) return;
+    if (!mx && !my && copy_opt() && sx0 == 0 && sy0 == 0 && dx0 == 0 && dy0 == 0 && sw == (int)s->width && sh == (int)s->height && dw == (int)d->width &&
         dh == (int)d->height && slv == 0 && dlv == 0 && sly == 0 && dly == 0 && alias_make(st_, dt, s, d)) {
         if (ct_on()) LOG("[ct] alias made %p -> %p\n", (void *)st_, (void *)dt);
         return;
@@ -6988,7 +7420,7 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
         return;
     }
     if (s->samples != d->samples) return;
-    if (sw == dw && sh == dh && s->format == d->format) {
+    if (sw == dw && sh == dh && s->format == d->format && !mx && !my) {
         VkImageCopy c = {.srcSubresource = {sa, slv, sly, 1}, .srcOffset = {sx0, sy0, 0}, .dstSubresource = {da, dlv, dly, 1},
                          .dstOffset = {dx0, dy0, 0}, .extent = {(uint32_t)sw, (uint32_t)sh, 1}};
         vkCmdCopyImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -7000,7 +7432,7 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
     VkImageBlit bl = {.srcSubresource = {depth ? (sa & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : sa) : sa, slv, sly, 1},
                       .srcOffsets = {{sx0, sy0, 0}, {sx0 + sw, sy0 + sh, 1}},
                       .dstSubresource = {depth ? (da & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : da) : da, dlv, dly, 1},
-                      .dstOffsets = {{dx0, dy0, 0}, {dx0 + dw, dy0 + dh, 1}}};
+                      .dstOffsets = {{mx ? dx0 + dw : dx0, my ? dy0 + dh : dy0, 0}, {mx ? dx0 : dx0 + dw, my ? dy0 : dy0 + dh, 1}}};
     bool linear = (flags & 1) && !depth && !rt_kind(st_->format);
     dl_note("  blit %p lv%u/%u %ux%u (%d,%d %dx%d) -> %p lv%u/%u %ux%u (%d,%d %dx%d) %s", (void *)s->image, slv, s->levels, s->width,
             s->height, sx0, sy0, sw, sh, (void *)d->image, dlv, d->levels, d->width, d->height, dx0, dy0, dw, dh, linear ? "linear" : "nearest");
@@ -7772,6 +8204,15 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_SET_POLYGON_OFFSET: memcpy(st.poly_offset, r->f, sizeof st.poly_offset); break;
+        case CMD_SET_DEPTH_BOUNDS: {  // (enable, min, max)
+            st.depth_bounds_on = r->x[0] != 0;
+            st.depth_bounds[0] = r->f[0], st.depth_bounds[1] = r->f[1];
+            static int said;
+            if (st.depth_bounds_on && !said++)
+                LOG("[vk] depth bounds test first used: %.4f .. %.4f%s\n", r->f[0], r->f[1],
+                    g_vk.depth_bounds && g_vk.eds ? "" : " (not on this device: drawn without it)");
+            break;
+        }
         case CMD_SET_PRIMITIVE_RESTART: st.prim_restart = r->x[0] != 0; st.restart_index = (uint32_t)r->x[1]; break;
         case CMD_SET_RASTERIZER_DISCARD: st.raster_discard = r->x[0] != 0; break;
         case CMD_SET_DEPTH_CLAMP: {
