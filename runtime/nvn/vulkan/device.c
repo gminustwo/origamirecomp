@@ -194,6 +194,7 @@ static void pick_device(void) {
         VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &m3};
         vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
         g_vk.max_alloc = m3.maxMemoryAllocationSize < m4.maxBufferSize ? m3.maxMemoryAllocationSize : m4.maxBufferSize;
+        g_vk.max_sbuf_range = p2.properties.limits.maxStorageBufferRange;
         const char *e = getenv("LARECOMP_VK_MAX_ALLOC_MB");  // (test: a smaller device's limit - AMD's Windows driver: 2048)
         if (e && atoi(e) > 0 && ((uint64_t)atoi(e) << 20) < g_vk.max_alloc) g_vk.max_alloc = (uint64_t)atoi(e) << 20;
     }
@@ -560,6 +561,8 @@ static void create_device(void) {
     b->shaderClipDistance = h->shaderClipDistance;
     b->logicOp = h->logicOp;
     g_vk.logic_op = h->logicOp;
+    b->depthBounds = h->depthBounds;  // (nvnCommandBufferSetDepthBounds: exec.c, with extended dynamic state)
+    g_vk.depth_bounds = h->depthBounds;
     g_vk.clip_distance = h->shaderClipDistance;
     b->shaderStorageImageWriteWithoutFormat = h->shaderStorageImageWriteWithoutFormat;  // (SUST: images of any format)
     if (fsr_feat) {  // (AMD FSR 3 / 4)

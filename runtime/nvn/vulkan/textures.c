@@ -105,7 +105,11 @@ static VkFmt fmt_of(uint32_t f) {
     case 0x4A: return (VkFmt){VK_FORMAT_BC4_SNORM_BLOCK};
     case 0x4B: return (VkFmt){VK_FORMAT_BC5_UNORM_BLOCK};
     // 0x4C = signed RGTC2; LARECOMP_BC5_UNORM=1 decodes it unsigned
-    case 0x4C: return (VkFmt){getenv("LARECOMP_BC5_UNORM") ? VK_FORMAT_BC5_UNORM_BLOCK : VK_FORMAT_BC5_SNORM_BLOCK};
+    case 0x4C: {
+        static int unorm = -1;
+        if (unorm < 0) unorm = getenv("LARECOMP_BC5_UNORM") != NULL;
+        return (VkFmt){unorm ? VK_FORMAT_BC5_UNORM_BLOCK : VK_FORMAT_BC5_SNORM_BLOCK};
+    }
     case 0x4D: return (VkFmt){VK_FORMAT_BC7_UNORM_BLOCK};
     case 0x4E: return (VkFmt){VK_FORMAT_BC7_SRGB_BLOCK};
     case 0x4F: return (VkFmt){VK_FORMAT_BC6H_SFLOAT_BLOCK};
@@ -191,7 +195,9 @@ uint64_t renderer_present_count(void);
 // of copies (a player's report, 2026-11-13: the frigate's strings of lights at 2160p); at the game's size they're
 // what the Switch draws. (test) LARECOMP_SCALE_SMALL=1: scaled as before.
 static bool tex_scalable(const NvnTexture *t) {
-    if (getenv("LARECOMP_NO_SCALE")) return false;
+    static int no_scale = -1;
+    if (no_scale < 0) no_scale = getenv("LARECOMP_NO_SCALE") != NULL;
+    if (no_scale) return false;
     if (t->target != 1 || t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     static int small = -1;
     if (small < 0) small = getenv("LARECOMP_SCALE_SMALL") != NULL;
@@ -1559,6 +1565,14 @@ uint32_t vk_render_layers(NvnTexture *t, const NvnTextureView *v, bool has_view)
     return ly0 + nly > b->layers ? b->layers - ly0 : nly;
 }
 
+// A view that reads a depth-stencil texture's stencil: its depth-stencil mode set to STENCIL (1; NVN's DEPTH is 0)
+bool vk_view_is_stencil(const NvnTexture *t, const NvnTextureView *v, bool has_view) {
+    static int off = -1;  // (test) LARECOMP_NO_STENCIL_VIEW=1: the depth, as before 2026-12-02
+    if (off < 0) off = getenv("LARECOMP_NO_STENCIL_VIEW") != NULL;
+    return !off && t && has_view && v && (v->setmask & 16) && v->ds_mode == 1 && renderer_format_is_depth(t->format) &&
+           renderer_format_has_stencil(t->format);
+}
+
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype) {
     TexBackend *b = vk_tex(t, render);
     if (!has_view) v = NULL;
@@ -1589,6 +1603,9 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
         return vk_image_view(b, type, fmt, lv0, 1, ly0, 1, IDENTITY, b->aspect);
     }
     VkImageAspectFlags aspect = b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : b->aspect;
+    // (a view whose depth-stencil mode is STENCIL reads the stencil: the shader takes it as an unsigned int texture,
+    // translate.c tex_stencil / exec.c stencil_slots)
+    if (vk_view_is_stencil(t, v, has_view)) aspect = VK_IMAGE_ASPECT_STENCIL_BIT;
     VkComponentMapping sw = IDENTITY;
     if (!(b->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && b->samples == 1) {
         const uint8_t *s = v && (v->setmask & 8) ? v->swizzle : t->swizzle;
@@ -1756,7 +1773,9 @@ VkSampler vk_sampler(NvnSamplerDesc *d) {
         if (si.maxAnisotropy > lim) si.maxAnisotropy = lim;
         if (si.maxAnisotropy <= 1) si.anisotropyEnable = VK_FALSE;
     }
-    if (getenv("LARECOMP_LOG_SAMPLERS"))
+    static int log_samplers = -1;
+    if (log_samplers < 0) log_samplers = getenv("LARECOMP_LOG_SAMPLERS") != NULL;
+    if (log_samplers)
         LOG("[sampler] min %u mag %u lod %g..%g bias %g aniso %g -> %g wrap %u %u compare %u\n", mf, d->mag_filter,
             d->lod_min, d->lod_max, d->lod_bias, d->max_aniso, si.anisotropyEnable ? si.maxAnisotropy : 1, d->wrap[0],
             d->wrap[1], d->compare_mode);

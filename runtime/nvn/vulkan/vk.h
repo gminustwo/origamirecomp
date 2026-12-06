@@ -51,12 +51,14 @@ typedef struct {
     bool depth_clamp;    // the device clamps depth (VkPhysicalDeviceFeatures depthClamp, enabled): exec.c
     bool dmabuf_import;  // the guest heap as dma-bufs in a sparse buffer (exec.c gmem_import_dmabuf)
     uint64_t max_alloc;  // largest single allocation / buffer (maxMemoryAllocationSize, maxBufferSize)
+    uint64_t max_sbuf_range;  // largest storage buffer descriptor range (maxStorageBufferRange: 4 GB - 1 on NVIDIA)
     bool output_layer;  // vertex shaders may write gl_Layer (shaderOutputLayer)
     bool tex_nonuniform;  // sampler arrays indexed per pixel (shaderSampledImageArrayNonUniformIndexing: the translator's
                           // bindless texture arrays; without it those programs are left out)
     bool occlusion_precise;  // occlusion queries count samples (occlusionQueryPrecise), not just any-passed
     bool geometry;  // geometry shaders (geometryShader): programs with one are translated with it (else exec.c gs_emul)
     bool logic_op;  // logical operations in color blending (logicOp): the game's ColorState logic op (exec.c)
+    bool depth_bounds;  // the depth bounds test (depthBounds), set per draw (extended dynamic state): nvnCommandBufferSetDepthBounds
     bool clip_distance;  // gl_ClipDistance (shaderClipDistance): vertex shaders' clip distances kept (maxwell_clip_distances)
     bool radv_rdna3;  // Mesa's RADV on an RDNA 3 GPU (GFX11: NAVI3x, the 7x0M APUs): exec.c leaves out the map's FXAA pass
     // Vulkan 1.1 / 1.2 drivers (compat.c): the version the device is used at, and which of the 1.2 / 1.3 parts the
@@ -110,6 +112,7 @@ typedef struct {
     PFN_vkCmdSetDepthBiasEnable CmdSetDepthBiasEnable;
     PFN_vkCmdSetPrimitiveRestartEnable CmdSetPrimitiveRestartEnable;
     PFN_vkCmdSetRasterizerDiscardEnable CmdSetRasterizerDiscardEnable;
+    PFN_vkCmdSetDepthBoundsTestEnable CmdSetDepthBoundsTestEnable;
 } VkFns;
 extern VkFns g_vkf;
 void vk_compat_load(void);  // (device.c, once the device is made) fills g_vkf
@@ -141,6 +144,7 @@ void vk_compat_destroy_image_view(VkDevice dev, VkImageView v, const VkAllocatio
 #define vkCmdSetDepthBiasEnable(...) g_vkf.CmdSetDepthBiasEnable(__VA_ARGS__)
 #define vkCmdSetPrimitiveRestartEnable(...) g_vkf.CmdSetPrimitiveRestartEnable(__VA_ARGS__)
 #define vkCmdSetRasterizerDiscardEnable(...) g_vkf.CmdSetRasterizerDiscardEnable(__VA_ARGS__)
+#define vkCmdSetDepthBoundsTestEnable(...) g_vkf.CmdSetDepthBoundsTestEnable(__VA_ARGS__)
 #define vkCreateGraphicsPipelines(...) vk_compat_create_graphics_pipelines(__VA_ARGS__)
 #define vkDestroyImageView(...) vk_compat_destroy_image_view(__VA_ARGS__)
 // (begin and end rendering by vk_begin_rendering / vk_end_rendering: a render pass needs the formats)
@@ -238,6 +242,7 @@ TexBackend *vk_tex(NvnTexture *t, bool for_render);  // backend image (uploads C
 VkFormat vk_format(uint32_t nvn_format);
 // View of t (optionally through an NVN texture view) for rendering or sampling.
 VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool render, int want_textype);
+bool vk_view_is_stencil(const NvnTexture *t, const NvnTextureView *v, bool has_view);  // (its stencil, not its depth)
 uint32_t vk_render_layers(NvnTexture *t, const NvnTextureView *v, bool has_view);  // layers a render view binds
 int vk_live_textures(void);  // NVN textures with a backend (stats)
 int vk_live_images(void);    // their images (shared ones count once)

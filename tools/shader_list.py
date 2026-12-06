@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """shader_list.py: the shipped shader list (runtime/nvn/shader_list.inc) from shader records and the game's files.
 
-  py tools/shader_list.py --romfs private/game/romfs <cache/shaders.bin>... [-o runtime/nvn/shader_list.inc]
+  py tools/shader_list.py --romfs private/game/romfs <cache/shaders.bin | cache/compute.bin>... [-o runtime/nvn/shader_list.inc]
 
 A shader record (cache/shaders.bin, runtime/nvn/vulkan/exec.c) holds the inputs of every program translated in a
 player's runs - each stage's code as the game had it, and the shader keys - and every pipeline built for one. The list
@@ -14,8 +14,12 @@ checks it against the program's hash (its ckey: keys and code), so another versi
 nothing. No code of the game's is in the list: the program records (keys, lengths, ckey), the locations, and the
 pipeline records (render state: formats, vertex layout, blend).
 
+A compute record (cache/compute.bin) holds each compute program's inputs the same way - its code (no NVN header or SPH:
+the instructions themselves, jump tables after them), key, workgroup size and shared memory. Its code is looked for
+right after an NVN header in the archives' data, else anywhere in it.
+
 List format (little-endian; zlib, then base64 in the .inc):
-  u32 magic "PRSL", version, key_size, prog_size, pipe_size, nfiles, nprogs, npipes
+  u32 magic "PRSL", version (2), key_size, prog_size, pipe_size, nfiles, nprogs, npipes, cs_size, ncs
   nfiles x { u16 length, the file's romfs path (UTF-8) }
   nprogs x { prog_size bytes: the program's record; for each of its stages a location:
              u16 file, u16 kind (1: an MTRL asset at outer_off, outer_size bytes; 0: the stream right in the file;
@@ -23,11 +27,13 @@ List format (little-endian; zlib, then base64 in the .inc):
              (the zlib stream: in the asset's data, or in the file; kind 2: none), u32 code_off (where the stage's
              code starts in that stream's data, or the file's) }
   npipes x { pipe_size bytes: the pipeline's record }
+  ncs x { cs_size bytes: the compute program's record (its len: the code's size); its code's location as above }
 """
 import argparse, base64, collections, hashlib, os, struct, sys, zlib
 
 REC_MAGIC, REC_VERSION = 0x31435250, 1
-LIST_MAGIC, LIST_VERSION = 0x4C535250, 1
+CSREC_MAGIC, CSREC_VERSION = 0x31534352, 1
+LIST_MAGIC, LIST_VERSION = 0x4C535250, 2
 NVN_HDR = bytes.fromhex("78563412")
 
 
@@ -56,6 +62,30 @@ def read_record(path):
             pipes.append(p)
         off += size
     return key_size, pipe_size, progs, pipes
+
+
+def read_compute_record(path):
+    """a compute record's programs: (record bytes, code)"""
+    d = open(path, "rb").read()
+    magic, version, key_size, rec_size = struct.unpack_from("<4I", d, 0)
+    if magic != CSREC_MAGIC or version != CSREC_VERSION:
+        sys.exit("%s: not a compute record of this version" % path)
+    off, out = 16, []
+    while off + 16 <= len(d):
+        typ, size, _ = struct.unpack_from("<IIQ", d, off)
+        off += 16
+        if off + size > len(d) or typ != ord("C") or size < rec_size:
+            break
+        p = d[off:off + size]
+        out.append((p[:rec_size], p[rec_size:]))
+        off += size
+    return key_size, rec_size, out
+
+
+def is_compute_record(path):
+    with open(path, "rb") as f:
+        return struct.unpack("<I", f.read(4))[0] == CSREC_MAGIC
+
 
 
 def canon_pipe(p):
@@ -108,10 +138,19 @@ def main():
     ap.add_argument("records", nargs="+")
     a = ap.parse_args()
 
-    # the programs and pipelines of every record (once each)
-    key_size = prog_size = pipe_size = None
-    progs, pipes, seen_p, seen_l = [], [], set(), set()
+    # the programs and pipelines of every record (once each); compute programs from compute records
+    key_size = prog_size = pipe_size = cs_size = None
+    progs, pipes, seen_p, seen_l, cprogs, seen_c = [], [], set(), set(), [], set()
     for r in a.records:
+        if is_compute_record(r):
+            ks, cs_size, cr = read_compute_record(r)
+            n0 = len(cprogs)
+            for rec, code in cr:
+                if rec[:8] not in seen_c:
+                    seen_c.add(rec[:8])
+                    cprogs.append((rec, code))
+            print("%s: %d compute programs (%d new)" % (r, len(cr), len(cprogs) - n0))
+            continue
         ks, ps, pr, pl = read_record(r)
         if key_size is None:
             key_size, pipe_size = ks, ps
@@ -148,7 +187,8 @@ def main():
             if f.endswith(".arc"):
                 files.append(rel)
                 index(len(files) - 1, 0, 0, 0, inner_streams(open(full, "rb").read()))
-            elif f.endswith(".bfsha.zst"):  # TTYD: shader archives, zstd whole (kind 2), the binaries right in them
+            elif f.endswith((".bfsha.zst", ".ptcl.zst")):  # TTYD: shader archives and effect files (their particles'
+                # shaders), zstd whole (kind 2), the binaries right in them
                 data = zstd_decompress(full)
                 if data:
                     files.append(rel)
@@ -173,6 +213,10 @@ def main():
                         fi = len(files) - 1
                     index(fi, 1, aoff, s1, inner_streams(outer))
     print("game files: %d with shaders, %d shader binaries indexed" % (len(files), sum(map(len, where.values()))))
+    datas = {}  # (file, kind, outer_off, inner_off) -> its data, for the compute programs' code
+    for ws in where.values():
+        for w in ws:
+            datas.setdefault((w[0], w[1], w[2], w[4]), (w[3], w[6]))
 
     # each stage's candidates; then each stage from the asset that can supply the most stages (fewer to inflate)
     cand = []
@@ -204,19 +248,39 @@ def main():
     print("list: %d programs (%d not in the game's files), %d pipelines, from %d assets in %d files" %
           (len(out_progs), missing, len(out_pipes), len({(w[0], w[2]) for cs in cand for ok in cs for w in ok[:1]}), len(used)))
 
-    blob = struct.pack("<8I", LIST_MAGIC, LIST_VERSION, key_size, prog_size, len(pipes[0]) if pipes else 0, len(files),
-                       len(out_progs), len(out_pipes))
+    # each compute program's code: right after an NVN header (indexed), else anywhere in an archive's data
+    out_cs, cs_missing = [], 0
+    for rec, code in cprogs:
+        loc = None
+        for w in where.get(code[:0x40], []):
+            if w[6][w[5] + 0x30:w[5] + 0x30 + len(code)] == code:
+                loc = struct.pack("<HHIQII", w[0], w[1], w[3], w[2], w[4], w[5] + 0x30)
+                break
+        if loc is None:
+            for (fi, kind, outer_off, inner_off), (outer_size, data) in datas.items():
+                j = data.find(code)
+                if j >= 0:
+                    loc = struct.pack("<HHIQII", fi, kind, outer_size, outer_off, inner_off, j)
+                    break
+        if loc is None:
+            cs_missing += 1
+            continue
+        out_cs.append(rec + loc)
+    print("list: %d compute programs (%d not in the game's files)" % (len(out_cs), cs_missing))
+
+    blob = struct.pack("<10I", LIST_MAGIC, LIST_VERSION, key_size, prog_size, len(pipes[0]) if pipes else 0, len(files),
+                       len(out_progs), len(out_pipes), cs_size or 0, len(out_cs))
     for f in files:
         b = f.encode("utf-8")
         blob += struct.pack("<H", len(b)) + b
-    blob += b"".join(out_progs) + b"".join(out_pipes)
+    blob += b"".join(out_progs) + b"".join(out_pipes) + b"".join(out_cs)
     z = zlib.compress(blob, 9)
     b64 = base64.b64encode(z).decode()
     with open(a.o, "w", newline="\n") as o:
         o.write("// The shipped shader list (tools/shader_list.py, from shader records; runtime/nvn/vulkan/exec.c\n")
-        o.write("// shader_list_seed): %d programs, %d pipelines - their keys, render state and where each one's code is\n"
-                % (len(out_progs), len(out_pipes)))
-        o.write("// in the game's own files. No game code. %d bytes, zlib %d, sha256 %s.\n" %
+        o.write("// shader_list_seed): %d programs, %d pipelines, %d compute programs - their keys, render state and where\n"
+                "// each one's code is" % (len(out_progs), len(out_pipes), len(out_cs)))
+        o.write(" in the game's own files. No game code. %d bytes, zlib %d, sha256 %s.\n" %
                 (len(blob), len(z), hashlib.sha256(blob).hexdigest()[:16]))
         for i in range(0, len(b64), 120):
             o.write('"%s"\n' % b64[i:i + 120])
