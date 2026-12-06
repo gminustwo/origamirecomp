@@ -42,7 +42,8 @@ reports and feature requests go on [Issues](https://github.com/gminustwo/origami
 - Full keyboard, mouse and controller rebinding; stick dead zones
 - Motion controls: the 1,000-Fold Arms move as you tilt a controller with a gyro (DualSense, Switch Pro, Steam Deck,
   Steam Controller), as on the Switch. On a controller without one (Xbox), turn Motion controls off to move them with
-  the stick: on the start screen in Settings > Prelaunch, or in game in the F1 menu's Controls tab
+  the stick: the Motion tab (Settings on the start screen, or the F1 menu in game), which also shows where the game's
+  own setting is
 - Cheats (F1 menu, Cheats tab): infinite HP, max coins, infinite confetti, infinite battle ring time and ring moves
 - Mods (F1 menu, Mods tab): game file (RomFS) mods made for emulators or a modded Switch - GameBanana's, however
   their archives are laid out - in the `mods` folder, switched on and off and put in order

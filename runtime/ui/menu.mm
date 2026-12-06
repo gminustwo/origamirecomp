@@ -1659,6 +1659,330 @@ static void tab_report(bool in_game) {
     opt_end();
 }
 
+// ---- the Motion tab's pictures of the game's own menu, drawn: shapes and colors after its pause menu, the words from the
+// player's own game files (msg/<language>/ui.msbt, in the game's language) - nothing of the game's art shipped or copied
+struct MotionWords {
+    std::string page[6], menu, help, ask, locked, motion, rumble, bright, helprow, on, off, desc;
+    bool from_game = false;
+};
+
+// Texts of an MSBT file by label (LBL1's names -> TXT2's UTF-16), as UTF-8: its tags (0x0E group type size params,
+// 0x0F group type) and button glyphs (private use) left out, full-width forms as ASCII. out[i] for labels[i]; false:
+// not read.
+static bool msbt_read(const char *path, const char *const *labels, int n, std::string *out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    std::vector<uint8_t> b;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    bool ok = sz > 0x20 && sz < (8 << 20);
+    if (ok) b.resize((size_t)sz), ok = fread(b.data(), 1, (size_t)sz, f) == (size_t)sz;
+    fclose(f);
+    if (!ok || memcmp(b.data(), "MsgStdBn", 8)) return false;
+    auto u16 = [&](size_t o) { return o + 2 <= b.size() ? (uint32_t)(b[o] | b[o + 1] << 8) : 0u; };
+    auto u32 = [&](size_t o) {
+        return o + 4 <= b.size() ? (uint32_t)b[o] | (uint32_t)b[o + 1] << 8 | (uint32_t)b[o + 2] << 16 | (uint32_t)b[o + 3] << 24 : 0u;
+    };
+    size_t lbl = 0, txt = 0, txt_end = 0;
+    for (size_t o = 0x20, i = 0, nsec = u16(0xE); i < nsec && o + 0x10 <= b.size(); i++) {
+        uint32_t size = u32(o + 4);
+        if (!memcmp(&b[o], "LBL1", 4)) lbl = o + 0x10;
+        if (!memcmp(&b[o], "TXT2", 4)) txt = o + 0x10, txt_end = o + 0x10 + size;
+        o = (o + 0x10 + size + 15) & ~(size_t)15;
+    }
+    if (!lbl || !txt || txt_end > b.size()) return false;
+    uint32_t ntxt = u32(txt);
+    int found = 0;
+    for (uint32_t k = 0, nb = u32(lbl); k < nb && k < 4096; k++) {
+        size_t p = lbl + u32(lbl + 8 + k * 8);
+        for (uint32_t j = 0, cnt = u32(lbl + 4 + k * 8); j < cnt && p < b.size(); j++) {
+            uint32_t len = b[p];
+            if (p + 1 + len + 4 > b.size()) break;
+            std::string name((const char *)&b[p + 1], len);
+            uint32_t idx = u32(p + 1 + len);
+            p += 1 + len + 4;
+            for (int w = 0; w < n; w++) {
+                if (name != labels[w] || idx >= ntxt) continue;
+                size_t s = txt + u32(txt + 4 + idx * 4), e = idx + 1 < ntxt ? txt + u32(txt + 8 + idx * 4) : txt_end;
+                std::string t;
+                for (size_t q = s; q + 1 < e && q + 1 < b.size();) {
+                    uint32_t c = u16(q);
+                    q += 2;
+                    if (c == 0) break;
+                    if (c == 0x0E) { q += 6 + u16(q + 4); continue; }  // (a tag: group, type, its parameters' size)
+                    if (c == 0x0F) { q += 4; continue; }                // (a tag's end: group, type)
+                    if (c >= 0xFF01 && c <= 0xFF5E) c -= 0xFEE0;        // (full-width ？ -> ?)
+                    if ((c >= 0xD800 && c < 0xF900) || c == 0xFFFF || (c < 0x20 && c != '\n')) continue;
+                    if (c < 0x80) t += (char)c;
+                    else if (c < 0x800) t += (char)(0xC0 | c >> 6), t += (char)(0x80 | (c & 0x3F));
+                    else t += (char)(0xE0 | c >> 12), t += (char)(0x80 | ((c >> 6) & 0x3F)), t += (char)(0x80 | (c & 0x3F));
+                }
+                size_t a = t.find_first_not_of(" \n"), z = t.find_last_not_of(" \n");
+                out[w] = a == std::string::npos ? "" : t.substr(a, z - a + 1);
+                found++;
+            }
+        }
+    }
+    return found > 0;
+}
+
+// The words, in the game's text language (as the game picks its folder from the language it's told: settings.c);
+// Japanese, Korean and Chinese in English (the menus' font has none of their letters), English too until the game files
+// are set up (read again every few seconds until then)
+static const MotionWords &motion_words(void) {
+    static MotionWords w;
+    static std::string loaded;
+    static double tried;
+    static const struct { const char *code, *dir; } dirs[] = {{"es", "EU_Spanish"}, {"fr", "EU_French"},
+        {"de", "EU_German"}, {"it", "EU_Italian"}, {"nl", "EU_Dutch"}};
+    const char *dir = "US_English_Final", *code = settings_language();
+    for (auto &d : dirs) if (!strcmp(code, d.code)) dir = d.dir;
+    double now = SDL_GetTicks() / 1000.0;
+    if (loaded == dir && (w.from_game || now - tried < 3)) return w;
+    loaded = dir, tried = now;
+    static const char *const labels[] = {"Hud_Menu_Status", "Hud_Menu_Book", "Hud_Menu_Equip", "Hud_Menu_Amulet",
+        "Hud_Menu_Item", "Hud_Menu_KeyItem", "Hud_Guide_Menu", "Hud_Guide_Help", "Hud_Guide_Hint", "Menu_Option_Disable",
+        "Menu_Option_07", "Menu_Option_08", "Menu_Option_04", "Menu_Option_05", "Menu_Option_On", "Menu_Option_Off",
+        "Menu_OptionHelp_07"};
+    static const char *const english[] = {"Info", "Map", "Weapons", "Accessories", "Items", "Useful Items", "Menu",
+        "Help", "Ask Olivia", "? ? ? ?", "Motion Controls", "Rumble Settings", "Brightness Settings", "Help", "On", "Off",
+        "Choose whether to\nuse button controls\nor motion controls."};
+    const int n = (int)(sizeof labels / sizeof *labels);
+    std::string got[sizeof labels / sizeof *labels];
+    char path[1200];
+    snprintf(path, sizeof path, "%s/msg/%s/ui.msbt", g_romfs_dir ? g_romfs_dir : "extracted/romfs", dir);
+    w.from_game = msbt_read(path, labels, n, got);
+    std::string *dst[] = {&w.page[0], &w.page[1], &w.page[2], &w.page[3], &w.page[4], &w.page[5], &w.menu, &w.help,
+                          &w.ask, &w.locked, &w.motion, &w.rumble, &w.bright, &w.helprow, &w.on, &w.off, &w.desc};
+    for (int i = 0; i < n; i++) *dst[i] = got[i].empty() ? english[i] : got[i];
+    return w;
+}
+
+// (the pause menu's colors, from the game: its rows, the selected row's red corners, the On / Off switch, the page bar)
+static const ImU32 kMenuRow = IM_COL32(88, 87, 120, 255), kMenuRed = IM_COL32(231, 22, 38, 255),
+                   kMenuArrow = IM_COL32(206, 38, 7, 255), kMenuOn = IM_COL32(133, 236, 18, 255),
+                   kMenuOffPill = IM_COL32(170, 175, 148, 255), kMenuBar = IM_COL32(105, 99, 138, 255),
+                   kMenuInk = IM_COL32(58, 56, 52, 255), kPromptBar = IM_COL32(80, 72, 53, 235);
+
+// A picture's place on the page (w x h, below the text so far, indented a little) and its frame; the caller draws in it
+static void motion_pic_begin(float w, float h, float u, ImVec2 *a, ImVec2 *b, bool checker) {
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 30 * u);
+    float avail = ImGui::GetContentRegionAvail().x;
+    if (w > avail) w = avail;
+    *a = ImGui::GetCursorScreenPos(), *b = ImVec2(a->x + w, a->y + h);
+    ImGui::Dummy(ImVec2(w, h + 6 * u));
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(*a, *b, true);
+    if (checker) {  // (the pause menu's backdrop: a light checker)
+        float cell = 44 * u;
+        for (int y = 0; a->y + y * cell < b->y; y++)
+            for (int x = 0; a->x + x * cell < b->x; x++)
+                dl->AddRectFilled(ImVec2(a->x + x * cell, a->y + y * cell), ImVec2(a->x + (x + 1) * cell, a->y + (y + 1) * cell),
+                                  (x + y) & 1 ? IM_COL32(197, 201, 196, 255) : IM_COL32(183, 189, 185, 255));
+    }
+}
+static void motion_pic_end(ImVec2 a, ImVec2 b, float u) {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->PopClipRect();
+    dl->AddRect(a, b, theme::u32(theme::mp_line, 0.8f), 6 * u, 0, 1.5f * u);
+}
+
+// a text centered on (x, y)
+static void pic_text(ImDrawList *dl, float size, float x, float y, ImU32 col, const char *t) {
+    ImVec2 s = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0, t);
+    dl->AddText(ImGui::GetFont(), size, ImVec2(x - s.x * 0.5f, y - s.y * 0.5f), col, t);
+}
+
+// the menu button's mark: + (a Switch controller), three lines (Menu on Xbox, Options on PlayStation, Start)
+static void pic_menu_mark(ImDrawList *dl, ImVec2 c, float r, int fam, ImU32 col, float u) {
+    if (fam == 0) {
+        dl->AddLine(ImVec2(c.x - r * 0.5f, c.y), ImVec2(c.x + r * 0.5f, c.y), col, 2.2f * u);
+        dl->AddLine(ImVec2(c.x, c.y - r * 0.5f), ImVec2(c.x, c.y + r * 0.5f), col, 2.2f * u);
+    } else {
+        for (int i = -1; i <= 1; i++)
+            dl->AddLine(ImVec2(c.x - r * 0.45f, c.y + i * r * 0.32f), ImVec2(c.x + r * 0.45f, c.y + i * r * 0.32f), col, 1.8f * u);
+    }
+}
+
+// the gear: the menu's last page
+static void pic_gear(ImDrawList *dl, ImVec2 c, float r, ImU32 col, ImU32 hole) {
+    for (int i = 0; i < 8; i++) {
+        float t = i * 3.14159265f / 4, ca = cosf(t), sa = sinf(t), w = r * 0.28f;
+        ImVec2 p0(c.x + ca * r * 0.7f - sa * w, c.y + sa * r * 0.7f + ca * w), p1(c.x + ca * r * 0.7f + sa * w, c.y + sa * r * 0.7f - ca * w);
+        ImVec2 p2(c.x + ca * r * 1.25f + sa * w, c.y + sa * r * 1.25f - ca * w), p3(c.x + ca * r * 1.25f - sa * w, c.y + sa * r * 1.25f + ca * w);
+        dl->AddQuadFilled(p0, p1, p2, p3, col);
+    }
+    dl->AddCircleFilled(c, r, col);
+    dl->AddCircleFilled(c, r * 0.42f, hole);
+}
+
+// 1: in play, the field's button guide (lower left) - Menu picked out
+static void motion_pic_field(const MotionWords &w, float u, int fam) {
+    ImVec2 a, b;
+    motion_pic_begin(380 * u, 170 * u, u, &a, &b, false);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilledMultiColor(a, b, IM_COL32(150, 204, 236, 255), IM_COL32(150, 204, 236, 255), IM_COL32(118, 186, 104, 255),
+                                IM_COL32(118, 186, 104, 255));
+    float fs = ImGui::GetFontSize() * 0.85f, h = 34 * u, gap = 9 * u, x0 = a.x + 14 * u, bw = 230 * u;
+    const std::string *names[] = {&w.help, &w.menu, &w.ask};
+    for (int i = 0; i < 3; i++) {
+        float y = b.y - (3 - i) * (h + gap) - 4 * u;
+        ImVec2 p(x0, y), q(x0 + bw, y + h);
+        dl->AddRectFilled(p, q, kPromptBar, 4 * u);
+        ImVec2 c(x0 + 20 * u, y + h * 0.5f);
+        dl->AddCircleFilled(c, 12 * u, IM_COL32(225, 222, 218, 255));
+        if (i == 1) pic_menu_mark(dl, c, 12 * u, fam, kPromptBar, u);
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(x0 + 40 * u, y + (h - fs) * 0.5f), IM_COL32(255, 255, 255, i == 1 ? 255 : 170),
+                    names[i]->c_str());
+        if (i == 1) {  // (picked out: a red outline and a pointer)
+            dl->AddRect(ImVec2(p.x - 3 * u, p.y - 3 * u), ImVec2(q.x + 3 * u, q.y + 3 * u), kMenuRed, 6 * u, 0, 3 * u);
+            float tx = q.x + 14 * u, ty = y + h * 0.5f;
+            dl->AddTriangleFilled(ImVec2(tx, ty), ImVec2(tx + 18 * u, ty - 11 * u), ImVec2(tx + 18 * u, ty + 11 * u), kMenuRed);
+        }
+    }
+    motion_pic_end(a, b, u);
+}
+
+// 2: the menu's page bar - R to the last page, the gear
+static void motion_pic_pages(const MotionWords &w, float u, int fam) {
+    ImVec2 a, b;
+    motion_pic_begin(660 * u, 150 * u, u, &a, &b, true);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float bar = 46 * u, fs = ImGui::GetFontSize() * 0.8f;
+    dl->AddRectFilled(a, ImVec2(b.x, a.y + bar), kMenuBar);
+    ImVec2 g(b.x - 36 * u, a.y + bar * 0.45f);
+    pic_gear(dl, g, 10 * u, IM_COL32(255, 255, 255, 255), kMenuBar);
+    dl->AddRectFilled(ImVec2(g.x - 20 * u, a.y + bar - 6 * u), ImVec2(g.x + 20 * u, a.y + bar - 2 * u), kMenuRed);
+    float x = g.x - 34 * u;  // (the page names right to left from the gear; the first ones may run off the picture)
+    for (int i = 5; i >= 0; i--) {
+        float tw = ImGui::GetFont()->CalcTextSizeA(fs, FLT_MAX, 0, w.page[i].c_str()).x;
+        x -= tw;
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(x, a.y + (bar - fs) * 0.5f), IM_COL32(255, 255, 255, 220), w.page[i].c_str());
+        x -= 24 * u;
+    }
+    for (int i = 0; i < 2; i++)  // (the page under it, faint)
+        dl->AddRectFilled(ImVec2(a.x + 90 * u, a.y + bar + 18 * u + i * 40 * u), ImVec2(b.x - 160 * u, a.y + bar + 50 * u + i * 40 * u),
+                          IM_COL32(88, 87, 120, 110), 4 * u);
+    static const char *const r_b[] = {"R", "RB", "R1", "R"};
+    ImVec2 c(b.x - 52 * u, a.y + bar + 52 * u);  // (the R button, as the menu's own round one on its right edge)
+    dl->AddCircleFilled(c, 27 * u, kMenuBar);
+    pic_text(dl, fs, c.x - 4 * u, c.y, IM_COL32(255, 255, 255, 255), r_b[fam < 0 || fam > 3 ? 0 : fam]);
+    dl->AddTriangleFilled(ImVec2(c.x + 14 * u, c.y - 7 * u), ImVec2(c.x + 22 * u, c.y), ImVec2(c.x + 14 * u, c.y + 7 * u),
+                          IM_COL32(255, 255, 255, 255));
+    motion_pic_end(a, b, u);
+}
+
+// 3 and 4: the gear page - Motion Controls picked, switched to Off - beside the game's own help for it
+static void motion_pic_settings(const MotionWords &w, float u) {
+    ImVec2 a, b;
+    motion_pic_begin(760 * u, 250 * u, u, &a, &b, true);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float fs = ImGui::GetFontSize() * 0.8f, h = 36 * u, gap = 10 * u, x0 = a.x + 30 * u;
+    float rw = (b.x - a.x) * 0.6f;
+    if (rw > 440 * u) rw = 440 * u;
+    const std::string *rows[] = {&w.locked, &w.locked, &w.motion, &w.rumble, &w.bright};
+    for (int i = 0; i < 5; i++) {
+        float y = a.y + 18 * u + i * (h + gap);
+        ImVec2 p(x0, y), q(x0 + rw, y + h);
+        dl->AddRectFilled(ImVec2(p.x + 3 * u, p.y + 3 * u), ImVec2(q.x + 3 * u, q.y + 3 * u), IM_COL32(0, 0, 0, 50), 4 * u);
+        dl->AddRectFilled(p, q, kMenuRow, 4 * u);
+        if (i != 2) { pic_text(dl, fs, (p.x + q.x) * 0.5f, y + h * 0.5f, IM_COL32(255, 255, 255, i < 2 ? 200 : 255), rows[i]->c_str()); continue; }
+        dl->AddText(ImGui::GetFont(), fs, ImVec2(p.x + 22 * u, y + (h - fs) * 0.5f), IM_COL32(255, 255, 255, 255), rows[i]->c_str());
+        float pw = 64 * u, ph = 24 * u, px = q.x - 26 * u - 2 * pw, py = y + (h - ph) * 0.5f;  // On | Off, Off lit
+        dl->AddRectFilled(ImVec2(px, py), ImVec2(px + 2 * pw, py + ph), kMenuOffPill, ph * 0.5f);
+        dl->AddRectFilled(ImVec2(px + pw, py), ImVec2(px + 2 * pw, py + ph), kMenuOn, ph * 0.5f);
+        pic_text(dl, fs * 0.9f, px + pw * 0.5f, py + ph * 0.5f, kMenuInk, w.on.c_str());
+        pic_text(dl, fs * 0.9f, px + pw * 1.5f, py + ph * 0.5f, kMenuInk, w.off.c_str());
+        float ay = y + h * 0.5f, s = 8 * u;
+        dl->AddTriangleFilled(ImVec2(px - 6 * u, ay - s), ImVec2(px - 6 * u, ay + s), ImVec2(px - 6 * u - s, ay), kMenuArrow);
+        float rx = px + 2 * pw + 6 * u;
+        dl->AddTriangleFilled(ImVec2(rx, ay - s), ImVec2(rx + s, ay), ImVec2(rx, ay + s), kMenuArrow);
+        float k = 14 * u, t = 5 * u, o = 5 * u;  // (the selected row's red corners)
+        ImVec2 c[4] = {{p.x - o, p.y - o}, {q.x + o, p.y - o}, {p.x - o, q.y + o}, {q.x + o, q.y + o}};
+        for (int j = 0; j < 4; j++) {
+            float sx = j & 1 ? -1.0f : 1.0f, sy = j & 2 ? -1.0f : 1.0f;
+            dl->AddRectFilled(ImVec2(fminf(c[j].x, c[j].x + sx * k), fminf(c[j].y, c[j].y + sy * t)),
+                              ImVec2(fmaxf(c[j].x, c[j].x + sx * k), fmaxf(c[j].y, c[j].y + sy * t)), kMenuRed);
+            dl->AddRectFilled(ImVec2(fminf(c[j].x, c[j].x + sx * t), fminf(c[j].y, c[j].y + sy * k)),
+                              ImVec2(fmaxf(c[j].x, c[j].x + sx * t), fmaxf(c[j].y, c[j].y + sy * k)), kMenuRed);
+        }
+    }
+    float hx = x0 + rw + 24 * u, hw = b.x - 16 * u - hx;  // (the game's help for the row, in its cream box)
+    if (hw > 120 * u) {
+        float fh = fs * 0.85f;
+        int lines = 1;
+        for (char ch : w.desc) lines += ch == '\n';
+        float hh = lines * fh * 1.25f + 24 * u, hy = a.y + 18 * u + 2 * (h + gap);  // (beside the row, inside the picture)
+        if (hy + hh > b.y - 12 * u) hy = b.y - 12 * u - hh;
+        dl->AddRectFilled(ImVec2(hx, hy), ImVec2(hx + hw, hy + hh), IM_COL32(243, 236, 220, 255), 3 * u);
+        dl->AddRect(ImVec2(hx, hy), ImVec2(hx + hw, hy + hh), IM_COL32(186, 166, 132, 255), 3 * u, 0, 2 * u);
+        dl->AddText(ImGui::GetFont(), fh, ImVec2(hx + 12 * u, hy + 12 * u), IM_COL32(88, 72, 52, 255), w.desc.c_str(), NULL,
+                    hw - 24 * u);
+    }
+    motion_pic_end(a, b, u);
+}
+
+// Motion (id 13, this game's own tab - on the start screen and in game): the game's own Motion Controls option first,
+// kept as set here (runtime/hle/game.c motion_option_frame), then the controller's gyro, then where the option is in
+// the game's own menu. With it on, a controller without a gyro left the 1,000-Fold Arms stuck at the first magic
+// circle; players didn't find the game's option (2026-12-06).
+static void tab_motion(bool in_game) {
+    header("Motion controls");
+    bool mc = g_settings.motion_controls;
+    if (ImGui::Checkbox("Motion controls (1,000-Fold Arms)", &mc)) { g_settings.motion_controls = mc; settings_save(); }
+    {
+        char h[900], src[120] = "";
+        if (in_game) {  // (motion.c opens the controller in game; on the start screen it hasn't yet)
+            const char *direct = motion_direct();
+            if (direct) snprintf(src, sizeof src, " Your controller: the %s's own gyro, read beside Steam Input.", direct);
+            else snprintf(src, sizeof src, " Your controller: %s.", motion_available() ? "a gyro found" : "no gyro found");
+        }
+        // ("the arms" in wrapped text: it breaks after a comma, "1," at a line's end)
+        snprintf(h, sizeof h, "On (as on the Switch): the arms move as you move the controller - a DualSense, DualShock "
+                 "4, Switch Pro Controller, Joy-Con, Steam Controller or Steam Deck. Off: they move with the stick. On a "
+                 "controller without a gyro (Xbox controllers) turn it off, or the arms can't move at all. The game "
+                 "starts with this; it's the game's own Motion Controls setting, so changing it in the game's menu "
+                 "(below) changes this too.%s", src);
+        hint(h);
+    }
+    ImGui::Spacing();
+    bool gy = g_settings.gyro;
+    if (ImGui::Checkbox("Controller gyro", &gy)) { g_settings.gyro = gy; settings_save(); }
+    hint("Your controller's gyro reaches the game, as a Joy-Con's does on the Switch: with Motion controls on, the arms "
+         "follow it. Off: the game sees no gyro. Through Steam Input too: Steam's stand-in controller has no gyro, so "
+         "the real one's is read directly.");
+    ImGui::Spacing();
+    ImGui::Spacing();
+    header("In the game's menu");
+    {   // the buttons as the player's controller names them (the game's layout in play: + opens its menu, R pages)
+        int fam = bind_label_family();
+        static const char *const menu_b[] = {"+", "Menu", "Options", "Start"}, *const r_b[] = {"R", "RB", "R1", "R"},
+                                 *const back_b[] = {"B", "B", "Circle", "B"};
+        if (fam < 0 || fam > 3) fam = 0;
+        const MotionWords &w = motion_words();
+        float u = ImGui::GetFontSize() / 30;
+        char s[160];
+        ImGui::PushTextWrapPos(0);
+        if (w.menu != menu_b[fam])  // (its name in the game's button guide, when that's another word)
+            snprintf(s, sizeof s, "1.  In play, press %s (%s): the game's menu opens.", menu_b[fam], w.menu.c_str());
+        else
+            snprintf(s, sizeof s, "1.  In play, press %s: the game's menu opens.", menu_b[fam]);
+        ImGui::TextUnformatted(s);
+        motion_pic_field(w, u, fam);
+        snprintf(s, sizeof s, "2.  Press %s until the last page, the gear.", r_b[fam]);
+        ImGui::TextUnformatted(s);
+        motion_pic_pages(w, u, fam);
+        snprintf(s, sizeof s, "3.  Go down to %s.", w.motion.c_str());
+        ImGui::TextUnformatted(s);
+        snprintf(s, sizeof s, "4.  Press left or right for %s or %s, then %s to close the menu.", w.on.c_str(),
+                 w.off.c_str(), back_b[fam]);
+        ImGui::TextUnformatted(s);
+        motion_pic_settings(w, u);
+        ImGui::PopTextWrapPos();
+    }
+}
+
 static void tab_about(void) {
     header("System language");
     {
@@ -1777,29 +2101,6 @@ static void tab_about(void) {
         header("Wii Remote");
         wiimote_section();
     }
-    if (!PRIME_OPTIONS) {  // (the game's own Motion Controls, kept as set here: runtime/hle/game.c motion_option_frame)
-        ImGui::Spacing();
-        header("Motion");
-        const char *direct = motion_direct();
-        char src[96], h[700];
-        if (direct) snprintf(src, sizeof src, "the %s's own gyro, read beside Steam Input", direct);
-        else snprintf(src, sizeof src, "%s", motion_available() ? "a gyro found" : "no gyro found");
-        bool mc = g_settings.motion_controls;
-        if (ImGui::Checkbox("Motion controls (1,000-Fold Arms)", &mc)) { g_settings.motion_controls = mc; settings_save(); }
-        snprintf(h, sizeof h, "The game's own Motion Controls setting (pause, Settings -> Motion Controls), here so it's "
-                 "easy to find - and on the start screen, Settings -> Prelaunch. On (as on the Switch): the arms move "
-                 "as you move the controller, which needs a controller with a gyro and Controller gyro on. "
-                 "Off: they move with the stick - turn it off on a controller without a gyro (Xbox controllers), or the "
-                 "arms can't move at all. OrigamiRecomp keeps it as set here, and a change in the game's own menu "
-                 "changes this too. Your controller: %s.", src);
-        hint(h);
-        bool gy = g_settings.gyro;
-        if (ImGui::Checkbox("Controller gyro", &gy)) { g_settings.gyro = gy; settings_save(); }
-        hint("Your controller's gyro reaches the game, as a Joy-Con's does on the Switch: with Motion controls on, the "
-             "arms follow it. Off: the game sees no gyro. Controllers with one: Steam Deck, Steam Controller, "
-             "DualSense, DualShock 4, Switch Pro Controller, Joy-Con (Xbox controllers have none). Through Steam Input "
-             "too: Steam's stand-in controller has no gyro, so the real one's is read directly.");
-    }
     ImGui::Spacing();
     header("Controls");
     controls_bindings_draw(ImGui::GetFontSize() / 34);
@@ -1886,7 +2187,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
 static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (id: the page; -1 = Prelaunch)
     struct Tab { const char *name; int id; bool on; };
-    Tab tabs[11];
+    Tab tabs[14];
     int ntabs = 0;
     if (prelaunch) tabs[ntabs++] = {"Prelaunch", -1, true};
     // (ids 2-4 were LAS Recomp's Save Editor, Randomizer and Warp, 5 and 6 its Cheats and Gameplay - now Metroid
@@ -1896,11 +2197,12 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (Report a bug, id 10: runtime/report.c - a bug report to GitHub Issues with the log)
     // (Achievements, id 11, and Completion, id 12: runtime/ui/achievements_ui.mm)
     static const char *names[] = {"Video", "Audio", "Mods", "", "", "Cheats", "Gameplay", "Advanced", "Controls", "Quit",
-                                  "Report a bug", "Achievements", "Completion"};
+                                  "Report a bug", "Achievements", "Completion", "Motion"};
     // Gameplay, Video, Audio, Controls, Mods, Cheats, Achievements, Completion, Report a bug, Quit
-    static const int order[] = {6, 0, 7, 1, 8, 2, 5, 11, 12, 10, 9};  // (7, Advanced: was LAS Recomp's Cosmetics)
+    // (Motion, id 13: this game's own - the game's Motion Controls option, tab_motion)
+    static const int order[] = {6, 0, 7, 1, 8, 13, 2, 5, 11, 12, 10, 9};  // (7, Advanced: was LAS Recomp's Cosmetics)
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT)
-        if ((i != 9 || !prelaunch) && (PRIME_OPTIONS || (i != 11 && i != 12 && i != 6)))  // (no Gameplay options yet)
+        if ((i != 9 || !prelaunch) && (PRIME_OPTIONS || (i != 11 && i != 12 && i != 6)) && (i != 13 || !PRIME_OPTIONS))
             tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;
@@ -1983,16 +2285,16 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 ImGui::Spacing();
                 ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
                                   ImGuiWindowFlags_NavFlattened);
-                // Down from the tab bar, pages that aren't option rows (Prelaunch, Controls): their first control
+                // Down from the tab bar, pages that aren't option rows (Prelaunch, Controls, Motion): their first control
                 // (option-row pages: opt_focus_first)
-                if (down_from_tab && (t.id == -1 || t.id == 8)) {
+                if (down_from_tab && (t.id == -1 || t.id == 8 || t.id == 13)) {
                     opt_focus_first(false);
                     ImGui::SetKeyboardFocusHere();
                     ImGui::SetNavCursorVisible(true);
                 }
-                // Down from the tab bar, pages that aren't option rows (Prelaunch, Controls): their first control
+                // Down from the tab bar, pages that aren't option rows (Prelaunch, Controls, Motion): their first control
                 // (option-row pages: opt_focus_first)
-                if (down_from_tab && (t.id == -1 || t.id == 8)) {
+                if (down_from_tab && (t.id == -1 || t.id == 8 || t.id == 13)) {
                     opt_focus_first(false);
                     ImGui::SetKeyboardFocusHere();
                     ImGui::SetNavCursorVisible(true);
@@ -2010,8 +2312,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 case 10: tab_report(in_game); break;
                 case 11: achievements_tab(ImGui::GetFontSize() / 34); break;
                 case 12: completion_tab(ImGui::GetFontSize() / 34); break;
+                case 13: tab_motion(in_game); break;
                 }
-                if (t.id == -1 || t.id == 8) {
+                if (t.id == -1 || t.id == 8 || t.id == 13) {
                     // pages of ImGui's own controls (Prelaunch, Controls): Down with nowhere further down to go - text
                     // after the last control, as Prelaunch's About - scrolls the page instead (a controller couldn't
                     // reach it; user 2026-11-13). The move is ImGui's a frame later: unmoved two frames on, scroll.
