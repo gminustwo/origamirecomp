@@ -546,10 +546,27 @@ void plat_crash_handler_install(void) {
 }
 
 // ---- POSIX shims (win_compat.h)
+// The guest's pages in [a, e) that are reserved but not committed yet (no guest access has faulted them in: the handler
+// above), committed now, as that access would have. How many runs of pages it committed.
+static int commit_untouched(uint64_t a, uint64_t e) {
+    if (a < g_lo) a = g_lo;
+    if (e > g_hi) e = g_hi;
+    int n = 0;
+    for (a &= ~0xFFFull; a < e;) {
+        MEMORY_BASIC_INFORMATION mi;
+        if (!VirtualQuery((void *)(uintptr_t)a, &mi, sizeof mi)) break;
+        uint64_t rend = (uint64_t)(uintptr_t)mi.BaseAddress + mi.RegionSize, end = rend < e ? rend : e;
+        if (mi.State == MEM_RESERVE && VirtualAlloc((void *)(uintptr_t)a, end - a, MEM_COMMIT, PAGE_READWRITE)) n++;
+        a = rend;
+    }
+    return n;
+}
+
 static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
     if (h == INVALID_HANDLE_VALUE) return -1;
     size_t done = 0;
+    int tries = 0;  // (ERROR_NOACCESS retries, below)
     while (done < n) {
         OVERLAPPED ov = {0};
         uint64_t o = (uint64_t)off + done;
@@ -561,10 +578,30 @@ static ssize_t prw(int fd, void *buf, size_t n, off_t off, bool write) {
         if (!ok) {
             DWORD err = GetLastError();
             if (err == ERROR_HANDLE_EOF) break;
+            // a guest buffer whose pages the guest hasn't touched yet: the OS refuses it (ERROR_NOACCESS, 998) where the
+            // guest's own access would have faulted them in - committed, then again. A mod's files were read into such
+            // a buffer, the read failed, and the game hung on a white screen (issue #2). Up to 3 times: once, while
+            // the renderer committed its 4 GB shader window of the heap on another thread, one failed after its
+            // commit (exec.c's import) - a moment's wait when nothing was left to commit.
+            uint64_t b = (uint64_t)(uintptr_t)buf + done;
+            if (err == ERROR_NOACCESS && tries < 3 && b < g_hi && b + chunk > g_lo) {
+                tries++;
+                int runs = commit_untouched(b, b + chunk);
+                static volatile LONG nlog;
+                if (InterlockedIncrement(&nlog) <= 10)
+                    fprintf(stderr, "[plat] %s fd %d: guest memory at %llx not used yet - %d page runs committed, "
+                            "trying again (%d)\n", write ? "write" : "read", fd, (unsigned long long)b, runs, tries);
+                if (!runs) Sleep(2);
+                continue;
+            }
             static volatile LONG nlog;
-            if (InterlockedIncrement(&nlog) <= 20)
-                fprintf(stderr, "[plat] %s fd %d at %llx (%u bytes, buffer %p) failed: error %lu\n", write ? "write" : "read",
-                        fd, (unsigned long long)o, (unsigned)chunk, (char *)buf + done, err);
+            if (InterlockedIncrement(&nlog) <= 20) {
+                char m[200] = "";
+                if (b >= g_lo && b < g_hi) plat_mem_describe(b, m, sizeof m);
+                fprintf(stderr, "[plat] %s fd %d at %llx (%u bytes, buffer %p) failed: error %lu%s%s\n",
+                        write ? "write" : "read", fd, (unsigned long long)o, (unsigned)chunk, (char *)buf + done, err,
+                        m[0] ? "; guest memory there: " : "", m);
+            }
             errno = EIO;
             return done ? (ssize_t)done : -1;
         }

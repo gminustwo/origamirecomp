@@ -171,6 +171,12 @@ static int rom_nfiles;
 static uint64_t rom_data_off;
 static uint8_t *builtin_blob[8];  // (builtin_file_changes: the files it serves)
 static int nbuiltin;
+// the tables served past the end of the image from memory (add_new_files: the extended file and directory tables)
+static uint8_t *ov_blobs[4];
+static int nov_blobs;
+static void ov_blob_keep(uint8_t *b) {
+    if (nov_blobs < 4) ov_blobs[nov_blobs++] = b;
+}
 
 // Reboot: the next seed builds its own index / overlay when the game opens the RomFS again.
 RT_ON_RESET(fs_reset) {
@@ -182,6 +188,8 @@ RT_ON_RESET(fs_reset) {
     for (int i = 0; i < rom_nfiles; i++) free(rom_files[i].path);
     for (int i = 0; i < nbuiltin; i++) free(builtin_blob[i]);
     nbuiltin = 0;
+    for (int i = 0; i < nov_blobs; i++) free(ov_blobs[i]);
+    nov_blobs = 0;
     free(ov), free(rom_files);
     ov = NULL, ov_n = ov_cap = 0;
     ov_meta = NULL, ov_meta_off = ov_meta_size = ov_end = 0;
@@ -216,7 +224,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // ---- files a seed ADDS (names the game's RomFS doesn't have: generated dungeon cells...). The game parses the
 // RomFS tables itself, so they're extended: a copy of the file-meta table with the new entries appended (linked
 // into their directory's file list and the name hash buckets) is placed past the end of the image, the header,
-// directory table and hash table are patched to match. New files must go into existing directories.
+// directory table and hash table are patched to match; a folder the game doesn't have is added the same way (dir_make).
 static uint32_t romfs_hash(uint32_t parent, const char *name, uint32_t len) {
     uint32_t hash = parent ^ 123456789;
     for (uint32_t i = 0; i < len; i++) { hash = (hash >> 5) | (hash << 27); hash ^= (uint8_t)name[i]; }
@@ -227,8 +235,8 @@ static int path_cmp(const void *a, const void *b) { return strcmp(*(char *const 
 
 // Replacement game files: the emulator mods switched on (runtime/mods.c, Mods tab), the highest first. A mod's
 // romfs/<path> is served in place of the game's file of that path (the file table patched, in a copy, to point past
-// the end of the image, where reads go to the mod's file), and its files the RomFS doesn't have are added to it, in
-// folders it has (LAS Recomp's randomizer seeds came this way). When two mods have a file, the higher one's is used.
+// the end of the image, where reads go to the mod's file), and its files the RomFS doesn't have are added to it, with
+// any folders they need (LAS Recomp's randomizer seeds came this way). When two mods have a file, the higher one's is used.
 // Taken as the game opens its RomFS (rom_index): a change is used from the game's next start.
 #define OV_MODS MODS_MAX
 static char ov_root[OV_MODS][1100], ov_name[OV_MODS][256];
@@ -296,6 +304,54 @@ static int64_t dir_lookup(const uint8_t *dm, uint64_t dsz, const char *path) {
     return cur;
 }
 
+// The directory entry for "a/b/c", made when the game has no such folder, with any missing folders above it: appended
+// to the directory table's copy (*dm: *dlen bytes, room for *dcap), first among its parent's folders and linked into
+// the folder name hash (dhash, ndb buckets), as the game's own are. Entry: +0 parent, +4 next folder of the parent,
+// +8 first folder, +0xC first file, +0x10 next in its hash bucket, +0x14 name length, +0x18 the name (padded to 4).
+// -1 if it can't be made. A mod's new map's files (Refolded: Mario's House, Goomba Camp...) need this (issue #2).
+static int64_t dir_make(uint8_t **dm, uint64_t *dlen, uint64_t *dcap, uint8_t *dhash, uint32_t ndb, const char *path,
+                        int *made) {
+    if (!ndb) return -1;
+    uint32_t cur = 0;
+    char buf[1024];
+    strlcpy(buf, path, sizeof buf);
+    for (char *tok = strtok(buf, "/"); tok; tok = strtok(NULL, "/")) {
+        uint32_t nl = (uint32_t)strlen(tok), first, child;
+        memcpy(&first, *dm + cur + 8, 4);
+        for (child = first; child != 0xFFFFFFFFu && child + 0x18 <= *dlen;) {
+            uint32_t cl;
+            memcpy(&cl, *dm + child + 0x14, 4);
+            if (cl == nl && child + 0x18 + nl <= *dlen && !memcmp(*dm + child + 0x18, tok, nl)) break;
+            memcpy(&child, *dm + child + 4, 4);
+        }
+        if (child != 0xFFFFFFFFu && child + 0x18 <= *dlen) { cur = child; continue; }
+        uint64_t esz = 0x18 + ((nl + 3) & ~3u), at = *dlen;
+        if (at + esz > 0xFFFFFFF0u) return -1;
+        if (at + esz > *dcap) {
+            uint8_t *g = realloc(*dm, (at + esz) * 2);
+            if (!g) return -1;
+            *dm = g, *dcap = (at + esz) * 2;
+        }
+        uint8_t *e = *dm + at;
+        memset(e, 0, esz);
+        uint32_t none = 0xFFFFFFFFu, bucket = romfs_hash(cur, tok, nl) % ndb, prev, a32 = (uint32_t)at;
+        memcpy(&prev, dhash + 4 * bucket, 4);
+        memcpy(e, &cur, 4);
+        memcpy(e + 4, &first, 4);
+        memcpy(e + 8, &none, 4);
+        memcpy(e + 0xC, &none, 4);
+        memcpy(e + 0x10, &prev, 4);
+        memcpy(e + 0x14, &nl, 4);
+        memcpy(e + 0x18, tok, nl);
+        memcpy(*dm + cur + 8, &a32, 4);
+        memcpy(dhash + 4 * bucket, &a32, 4);
+        *dlen = at + esz;
+        cur = a32;
+        (*made)++;
+    }
+    return cur;
+}
+
 static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz, uint64_t fsz) {
     if (!ov_nroots) return;
     char **known = malloc(sizeof *known * (rom_nfiles + 1));
@@ -320,10 +376,13 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     free(known);
     if (!n) return;
     rom_files = realloc(rom_files, sizeof(RomFile) * (rom_nfiles + n));
-    uint64_t hoff = h[5], hsz = h[6];
-    uint8_t *dcopy = malloc(dsz), *hcopy = malloc(hsz), *head = malloc(0x50);
+    uint64_t hoff = h[5], hsz = h[6], dhoff = h[1], dhsz = h[2], dlen = dsz, dcap = dsz + 4096;
+    uint8_t *dcopy = malloc(dcap), *hcopy = malloc(hsz), *head = malloc(0x50), *dhash = malloc(dhsz ? dhsz : 1);
     memcpy(dcopy, dmeta, dsz);
-    if (base_pread(hcopy, hsz, hoff) != (ssize_t)hsz || base_pread(head, 0x50, 0) != 0x50) return;
+    if (base_pread(hcopy, hsz, hoff) != (ssize_t)hsz || base_pread(head, 0x50, 0) != 0x50 ||
+        base_pread(dhash, dhsz, dhoff) != (ssize_t)dhsz)
+        return;
+    int made = 0;  // (folders made: dir_make)
     // the file-meta table to extend: the override-patched copy if there is one
     const uint8_t *base_meta = ov_meta;
     uint8_t *tmp = NULL;
@@ -350,9 +409,10 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
         char *slash = strrchr(dirp, '/');
         const char *name = slash ? slash + 1 : nf[i].rel;
         if (slash) *slash = 0; else dirp[0] = 0;
-        int64_t dir = dir_lookup(dcopy, dsz, dirp);
+        int64_t dir = dir_lookup(dcopy, dlen, dirp);
+        if (dir < 0) dir = dir_make(&dcopy, &dlen, &dcap, dhash, (uint32_t)(dhsz / 4), dirp, &made);
         if (dir < 0) {
-            LOG("[mods] %s (%s): the game has no such folder - not added\n", nf[i].rel, ov_name[nf[i].mod]);
+            LOG("[mods] %s (%s): its folder couldn't be added - not added\n", nf[i].rel, ov_name[nf[i].mod]);
             continue;
         }
         uint32_t nl = (uint32_t)strlen(name), d32 = (uint32_t)dir, entry = (uint32_t)o, child;
@@ -386,8 +446,22 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     uint64_t fmeta_off = meta_at, fmeta_size = o;
     memcpy(head + 7 * 8, &fmeta_off, 8);
     memcpy(head + 8 * 8, &fmeta_size, 8);
+    ov_blob_keep(meta);
     patches[npatches++] = (Patch){0, 0x50, head};
-    patches[npatches++] = (Patch){h[3], dsz, dcopy};
+    if (made) {  // the directory table grew: it goes past the end too (after the new files), the header points there
+        uint64_t dir_at = ov_end;
+        if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
+        ov[ov_n++] = (Overlay){dir_at, dlen, NULL, -1, dcopy};
+        ov_blob_keep(dcopy);
+        ov_end = (dir_at + dlen + 0xF) & ~0xFull;
+        memcpy(head + 3 * 8, &dir_at, 8);
+        memcpy(head + 4 * 8, &dlen, 8);
+        patches[npatches++] = (Patch){dhoff, dhsz, dhash};
+        LOG("[fs] overlay: %d new romfs folders\n", made);
+    } else {
+        patches[npatches++] = (Patch){h[3], dsz, dcopy};
+        free(dhash);
+    }
     patches[npatches++] = (Patch){hoff, hsz, hcopy};
     LOG("[fs] overlay: %d new romfs files\n", added);
     free(nf);
@@ -469,6 +543,8 @@ static void builtin_file_changes(const uint8_t *fmeta, uint64_t fsz, uint64_t fo
     }
 }
 
+static void romfs_lookup_test(void);
+
 static void rom_index(void) {
     uint64_t h[10];
     if (base_pread(h, sizeof h, 0) != (ssize_t)sizeof h) return;
@@ -536,6 +612,7 @@ static void rom_index(void) {
     free(dmeta);
     free(fmeta);
     LOG("[fs] romfs index: %d files\n", rom_nfiles);
+    romfs_lookup_test();
 }
 
 // Virtual RomFS image read: original bytes, with the patched file table and appended replacement files.
@@ -575,6 +652,78 @@ static ssize_t romfs_read(uint8_t *dst, uint64_t size, uint64_t off) {
         done += n;
     }
     return (ssize_t)done;
+}
+
+// (test) LARECOMP_ROMFS_LOOKUP=<path>,...: each path looked up in the image as it's served, the way the game's own
+// RomFS code does it (the header, then the folder and file name hashes), and the file's bytes there compared with the
+// file they come from - a mod's (highest first), else the game's. Checks the tables add_new_files extends.
+static void romfs_lookup_test(void) {
+    const char *e = getenv("LARECOMP_ROMFS_LOOKUP");
+    if (!e) return;
+    uint64_t h[10];
+    if (romfs_read((uint8_t *)h, sizeof h, 0) != (ssize_t)sizeof h) return;
+    uint8_t *t[4];  // folder hash, folder table, file hash, file table
+    for (int i = 0; i < 4; i++) {
+        t[i] = malloc(h[2 + 2 * i] + 1);
+        romfs_read(t[i], h[2 + 2 * i], h[1 + 2 * i]);
+    }
+    uint32_t ndb = (uint32_t)(h[2] / 4), nfb = (uint32_t)(h[6] / 4);
+    for (const char *p = e; p && *p;) {
+        const char *c = strchr(p, ',');
+        char path[1024];
+        snprintf(path, sizeof path, "%.*s", (int)(c ? c - p : (long)strlen(p)), p);
+        p = c ? c + 1 : NULL;
+        char buf[1024];
+        strlcpy(buf, path, sizeof buf);
+        char *slash = strrchr(buf, '/'), *name = slash ? slash + 1 : buf;
+        if (slash) *slash = 0;
+        uint32_t cur = 0;
+        bool ok = true;
+        for (char *tok = slash ? strtok(buf, "/") : NULL; tok && ok; tok = strtok(NULL, "/")) {
+            uint32_t nl = (uint32_t)strlen(tok), at;
+            memcpy(&at, t[0] + 4 * (romfs_hash(cur, tok, nl) % ndb), 4);
+            while (at != 0xFFFFFFFFu && at + 0x18 <= h[4]) {
+                uint32_t par, l;
+                memcpy(&par, t[1] + at, 4), memcpy(&l, t[1] + at + 0x14, 4);
+                if (par == cur && l == nl && !memcmp(t[1] + at + 0x18, tok, nl)) break;
+                memcpy(&at, t[1] + at + 0x10, 4);
+            }
+            if (at == 0xFFFFFFFFu || at + 0x18 > h[4]) { LOG("[romfs-test] %s: no folder %s\n", path, tok); ok = false; }
+            else cur = at;
+        }
+        if (!ok) continue;
+        uint32_t nl = (uint32_t)strlen(name), at;
+        memcpy(&at, t[2] + 4 * (romfs_hash(cur, name, nl) % nfb), 4);
+        while (at != 0xFFFFFFFFu && at + 0x20 <= h[8]) {
+            uint32_t par, l;
+            memcpy(&par, t[3] + at, 4), memcpy(&l, t[3] + at + 0x1C, 4);
+            if (par == cur && l == nl && !memcmp(t[3] + at + 0x20, name, nl)) break;
+            memcpy(&at, t[3] + at + 0x18, 4);
+        }
+        if (at == 0xFFFFFFFFu || at + 0x20 > h[8]) { LOG("[romfs-test] %s: no file\n", path); continue; }
+        uint64_t off, size;
+        memcpy(&off, t[3] + at + 8, 8), memcpy(&size, t[3] + at + 0x10, 8);
+        char host[1400] = "";
+        struct stat sb;
+        for (int k = 0; k < ov_nroots && !host[0]; k++) {
+            snprintf(host, sizeof host, "%s/%s", ov_root[k], path);
+            if (stat(host, &sb) || !S_ISREG(sb.st_mode)) host[0] = 0;
+        }
+        if (!host[0]) snprintf(host, sizeof host, "%s/%s", g_romfs_dir, path);
+        uint64_t n = size < (1u << 20) ? size : (1u << 20);
+        uint8_t *a = malloc(n + 1), *b = malloc(n + 1);
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
+        int fd = open(host, O_RDONLY | O_BINARY);
+        bool same = fd >= 0 && romfs_read(a, n, h[9] + off) == (ssize_t)n && pread(fd, b, n, 0) == (ssize_t)n &&
+                    !memcmp(a, b, n);
+        if (fd >= 0) close(fd);
+        LOG("[romfs-test] %s: folder entry %#x, file entry %#x, %llu bytes at %#llx: %s (%s)\n", path, cur, at,
+            (unsigned long long)size, (unsigned long long)(h[9] + off), same ? "same bytes" : "DIFFERENT", host);
+        free(a), free(b);
+    }
+    for (int i = 0; i < 4; i++) free(t[i]);
 }
 
 // Path of the RomFS file containing image offset `off` (NULL if none).
