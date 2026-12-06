@@ -4344,6 +4344,7 @@ static void gfast_finish(VkCommandBuffer cb) {
     VkBufferCopy back[GMAP_MAX];
     for (int i = 0; i < gfast_n; i++) back[i] = (VkBufferCopy){gfast_cp[i].dstOffset, gfast_cp[i].srcOffset, gfast_cp[i].size};
     vk_full_barrier(cb);
+    gp_mark(cb, "  (its storage buffers copied back to the heap)");
     vkCmdCopyBuffer(cb, gfast_buf, gfast_src, (uint32_t)gfast_n, back);
     vk_full_barrier(cb);
     for (int i = 0; i < gfast_n; i++)  // (a mirror: the results to the heap too, for the CPU)
@@ -5128,6 +5129,7 @@ static void cs_translate(CsProg *cp, const uint8_t *code, size_t cmax, const Sha
     cp->si = maxwell_translate(code, cmax, STAGE_COMPUTE, key);
     pthread_mutex_unlock(&translate_lock);
     cp->p.vi = cp->si;
+    if (cp->si && cp->si->msl) override_glsl(&cp->si->msl, (uint64_t)(uintptr_t)code, "cs");  // ((debug) the pre-load's too)
     static _Atomic int nlog;
     if (cp->si && cp->si->every_case && atomic_fetch_add(&nlog, 1) < 10)
         LOG("[shader] compute code %llx: indirect jumps not read as jump tables - every instruction a case, slow to "
@@ -5415,7 +5417,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         }
         LOG("\n");
     }
-    if (cp->si->uses_gmem_map) gfast_prepare(cb);
+    if (cp->si->uses_gmem_map) gfast_prepare(cb), gp_mark(cb, "  (the dispatch itself: the row above is its storage buffers' copy)");
     VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, gx, gy, gz, NULL);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
