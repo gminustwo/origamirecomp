@@ -24,6 +24,7 @@ body:
       label: Platform
       options:
         - Windows (the release zip)
+        - macOS, Apple Silicon (the dmg)
         - Steam Deck (the AppImage)
         - Linux desktop (the AppImage)
         - Built from source
@@ -56,6 +57,7 @@ body:
       description: |
         **A bug report needs the log of the play session where the problem happened.** Every start of OrigamiRecomp writes a new log, named by the date and time it started (`origamirecomp_2026-12-04_09-56-39.log`), and the newest 10 are kept. If you started OrigamiRecomp again after the problem, the newest log is from that later start: pick the one from the session where it happened, by its date and time. Drag it into this box.
         - **Windows**: the `user\logs` folder next to `origamirecomp.exe`
+        - **macOS**: `~/Library/Application Support/io.github.origamirecomp/user/logs`
         - **Steam Deck / Linux**: `~/.local/share/origamirecomp/user/logs`
 
         It lists your build, PC and settings, each area you enter, the frame rate, and what the game was doing in a freeze or a crash. Your home folder is written as `~` (`%USERPROFILE%` on Windows), so you can attach it as it is.
