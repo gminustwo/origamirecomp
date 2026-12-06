@@ -1,6 +1,6 @@
 # OrigamiRecomp on macOS (Apple Silicon)
 
-Status: **builds** (v0.1.0's dmg, 2026-12-05, built on an M3 Max with macOS 27); not yet run with The Origami King
+Status: **builds** (v0.1.1's dmg, 2026-12-06, built on an M3 Max with macOS 27); not yet run with The Origami King
 on a Mac. The renderer and the Mac support come from PrimeRecomp, which plays on Apple Silicon. Intel Macs aren't
 supported: the game code is built for Apple Silicon.
 
