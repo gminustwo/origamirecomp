@@ -29,6 +29,9 @@ including the Steam Deck. The game's code is statically recompiled.
   frame's, or the 16:9 middle), and the menus and battles laid out for it (21:9 and 32:9)
 - Any resolution up to 4K and beyond, AMD FSR 1 upscaling, SMAA anti-aliasing, anisotropic texture filtering; on
   Windows also AMD FSR 3 and FSR 4 where your graphics card runs them
+- Handheld mode (Video tab): the game draws what a Switch draws away from its dock, its 3D at 1152 x 648 and the
+  picture at 1280 x 720. Much lighter for the graphics card, and sharper than the docked picture scaled down on a
+  720p or 800p screen. On by default on the Steam Deck, whose presets (Video tab) set 30 or 60 fps
 - HDR on HDR displays, with peak brightness, paper white and HUD brightness settings
 - The game's button prompts drawn for your controller - Xbox, PlayStation, Switch, or keyboard and mouse - following
   your bindings, in the game's own style (F1 menu, Controls tab: Button icons; Auto follows what you used last)

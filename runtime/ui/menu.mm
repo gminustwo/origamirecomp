@@ -604,6 +604,15 @@ static void tab_display(void) {
 
     }
     opt_section("Rendering");
+    // the Switch's mode as the game sees it (runtime/services/am.c), live
+    if (opt_toggle("Handheld mode", &g_settings.handheld, false,
+                   "Draws the game as a Switch does away from its dock: the 3D at 1152 x 648 and the picture and menus "
+                   "at 1280 x 720, instead of 1600 x 900 and 1080p. Much lighter for the graphics card - the game's "
+                   "lighting is worked out for each of its own pixels, whatever the internal resolution - and on a "
+                   "720p or 800p screen (Steam Deck) sharper than the TV picture scaled down. On for the Steam Deck "
+                   "presets.\n\nIn handheld mode the picture keeps the Switch's 16:9 shape.")) {
+        am_switch_mode_changed();
+    }
     // display order -> RES_* (the ini / enum order predates the menu order)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then the fixed heights; user
     // 2026-10-11 in LAS Recomp. MPR's own image is 1600 x 900, so LAS's "1x-4x" of 1080p became heights: 4K asked
@@ -733,15 +742,15 @@ static void tab_display(void) {
     // Steam Deck presets (settings.c settings_steam_deck_preset; a Deck's first start takes the 30 fps one)
     opt_section(settings_on_steam_deck() ? "Steam Deck" : "Steam Deck / handhelds");
     if (opt_button("Preset: steady 30 fps",
-                   "Sets the options above for a Steam Deck (or a similar handheld): 30 fps at full game speed, "
-                   "rendered at the screen's own resolution (1280 x 720 on the Deck), 4x texture filtering, no "
-                   "anti-aliasing. The smoothest choice when 60 isn't steady."))
+                   "Sets the options above for a Steam Deck (or a similar handheld): 30 fps at full game speed in "
+                   "Handheld mode, rendered at the screen's own resolution (1280 x 720 on the Deck), 4x texture "
+                   "filtering, no anti-aliasing. The smoothest choice when 60 isn't steady."))
         settings_steam_deck_preset(30);
     if (opt_button("Preset: 60 fps",
-                   "Sets the options above for 60 fps on a Steam Deck: rendered at 75% of the screen's resolution "
-                   "(960 x 540 on the Deck) and scaled up with AMD FSR 1, 2x texture filtering, no anti-aliasing. "
-                   "Turn on Show FPS to see whether it holds 60 where you play; if not, the 30 fps preset is "
-                   "smoother."))
+                   "Sets the options above for 60 fps on a Steam Deck: Handheld mode, rendered at the screen's own "
+                   "resolution (1280 x 720 on the Deck), 2x texture filtering, no anti-aliasing. Turn on Show FPS to "
+                   "see whether it holds 60 where you play; if not, a lower internal resolution (75%) or the 30 fps "
+                   "preset."))
         settings_steam_deck_preset(60);
     opt_end();
 }

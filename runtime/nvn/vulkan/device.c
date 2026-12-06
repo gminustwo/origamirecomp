@@ -1013,6 +1013,11 @@ void vk_game_rect(float r[4]) {
     if (r[2] <= 0 || r[3] <= 0) r[0] = r[1] = 0, r[2] = r[3] = 1;  // (nothing presented yet)
 }
 
+// The window's crop rectangle (nvnWindowSetCrop, texels): in handheld mode the game draws its 1280 x 720 picture into
+// a corner of its 1920 x 1080 window textures and crops to it (runtime/services/am.c). Docked: the whole texture.
+static int g_present_crop[4];
+void backend_present_crop(const int crop[4]) { memcpy(g_present_crop, crop, sizeof g_present_crop); }
+
 void backend_present(NvnTexture *t);
 void backend_represent(void) {
     if (g_last_presented) backend_present(g_last_presented);
@@ -1032,6 +1037,14 @@ void backend_present(NvnTexture *t) {
         if (e == (const char *)1) e = getenv("LARECOMP_HDR_TOGGLE_AT");
         for (const char *p = e; p && *p;) {
             if (strtoull(p, (char **)&p, 10) == total_frames) g_settings.hdr = !g_settings.hdr, LOG("[hdr] test: HDR %s\n", g_settings.hdr ? "on" : "off");
+            while (*p == ',') p++;
+        }
+    }
+    {   // (test) LARECOMP_HANDHELD_TOGGLE_AT=<frame>,...: the Video tab's Handheld mode row flipped at those frames
+        static const char *e = (const char *)1;
+        if (e == (const char *)1) e = getenv("LARECOMP_HANDHELD_TOGGLE_AT");
+        for (const char *p = e; p && *p;) {
+            if (strtoull(p, (char **)&p, 10) == total_frames) g_settings.handheld = !g_settings.handheld, am_switch_mode_changed();
             while (*p == ',') p++;
         }
     }
@@ -1056,19 +1069,28 @@ void backend_present(NvnTexture *t) {
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Internal resolution");
         // no GPU timer here (-1): dynamic resolution goes by the frame time. The scale is of the presented image's
         // own size (MPR: 1600x900), so Match display renders the 3D at the window's resolution.
+        // the game's image: the crop rectangle when it's a smaller part of the texture (uv: texel rows from the
+        // texture's first, as the window's origin mode reads them - present.vert flips for a lower-left origin)
+        const int *cr = g_present_crop;
+        bool cropped = cr[2] > 0 && cr[3] > 0 && cr[0] >= 0 && cr[1] >= 0 && cr[0] + cr[2] <= (int)t->width &&
+                       cr[1] + cr[3] <= (int)t->height && (cr[2] < (int)t->width || cr[3] < (int)t->height);
+        uint32_t gw = cropped ? (uint32_t)cr[2] : t->width, gh = cropped ? (uint32_t)cr[3] : t->height;
         OutScale os;
-        output_scale(dw, dh, t->width, t->height, widescreen_allowed(), SDL_GetTicksNS() / 1e9, -1, &os);
+        output_scale(dw, dh, gw, gh, widescreen_allowed(), SDL_GetTicksNS() / 1e9, -1, &os);
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;
         float crop[4] = {0, 0, 1, 1};  // uv origin and size (the whole image)
+        if (cropped)
+            crop[0] = (float)cr[0] / t->width, crop[1] = (float)cr[1] / t->height,
+            crop[2] = (float)cr[2] / t->width, crop[3] = (float)cr[3] / t->height;
         (void)shape;
         {   // a new window size, game image size or setting: the render size in the log
             static double pdw, pdh, psx, psy;
             static uint32_t pbw, pbh;
-            if (dw != pdw || dh != pdh || sx != psx || sy != psy || t->width != pbw || t->height != pbh)
-                LOG("[scale] frame %llu window %.0fx%.0f, game image %ux%u -> render %ux%u (scale %.3f)\n",
-                    (unsigned long long)total_frames, dw, dh, t->width, t->height, (unsigned)lround(t->width * sx),
-                    (unsigned)lround(t->height * sy), sy);
-            pdw = dw, pdh = dh, psx = sx, psy = sy, pbw = t->width, pbh = t->height;
+            if (dw != pdw || dh != pdh || sx != psx || sy != psy || gw != pbw || gh != pbh)
+                LOG("[scale] frame %llu window %.0fx%.0f, game image %ux%u%s -> render %ux%u (scale %.3f)\n",
+                    (unsigned long long)total_frames, dw, dh, gw, gh, cropped ? " (cropped)" : "",
+                    (unsigned)lround(gw * sx), (unsigned)lround(gh * sy), sy);
+            pdw = dw, pdh = dh, psx = sx, psy = sy, pbw = gw, pbh = gh;
         }
         renderer_set_scale((float)sx, (float)sy);
         {

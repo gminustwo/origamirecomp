@@ -4283,9 +4283,17 @@ static VkDescriptorBufferInfo gfast_info(void) {
     return (VkDescriptorBufferInfo){gfast_buf, 0, GFAST_SIZE};
 }
 
+// Not on a GPU that shares the CPU's memory (VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: the Steam Deck's): the heap is
+// already as near to it as a copy would be, and the copies in and back were all cost - Overlook Tower 2F in handheld
+// mode on the Deck, uncapped: 71.0 fps with them, 81.0 without (2026-12-05; TTYD's port: its lighting 1.8 -> 1.0 ms).
 static void gfast_prepare(VkCommandBuffer cb) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("LARECOMP_VK_GMEM_FAST"); on = !e || atoi(e) != 0; }
+    if (on < 0) {
+        const char *e = getenv("LARECOMP_VK_GMEM_FAST");
+        on = e ? atoi(e) != 0 : g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        LOG("[vk] compute storage buffers %s\n", on ? "copied to device memory around each dispatch (gfast)"
+                                                    : "read in place (a GPU sharing the CPU's memory: no copies)");
+    }
     memset(gmap_tab, 0, sizeof gmap_tab);
     gfast_n = 0;
     gmem_info();  // (the heap import, made on first use)
@@ -4344,6 +4352,7 @@ static void gfast_finish(VkCommandBuffer cb) {
     VkBufferCopy back[GMAP_MAX];
     for (int i = 0; i < gfast_n; i++) back[i] = (VkBufferCopy){gfast_cp[i].dstOffset, gfast_cp[i].srcOffset, gfast_cp[i].size};
     vk_full_barrier(cb);
+    gp_mark(cb, "  (its storage buffers copied back to the heap)");
     vkCmdCopyBuffer(cb, gfast_buf, gfast_src, (uint32_t)gfast_n, back);
     vk_full_barrier(cb);
     for (int i = 0; i < gfast_n; i++)  // (a mirror: the results to the heap too, for the CPU)
@@ -5128,6 +5137,7 @@ static void cs_translate(CsProg *cp, const uint8_t *code, size_t cmax, const Sha
     cp->si = maxwell_translate(code, cmax, STAGE_COMPUTE, key);
     pthread_mutex_unlock(&translate_lock);
     cp->p.vi = cp->si;
+    if (cp->si && cp->si->msl) override_glsl(&cp->si->msl, (uint64_t)(uintptr_t)code, "cs");  // ((debug) the pre-load's too)
     static _Atomic int nlog;
     if (cp->si && cp->si->every_case && atomic_fetch_add(&nlog, 1) < 10)
         LOG("[shader] compute code %llx: indirect jumps not read as jump tables - every instruction a case, slow to "
@@ -5415,7 +5425,7 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         }
         LOG("\n");
     }
-    if (cp->si->uses_gmem_map) gfast_prepare(cb);
+    if (cp->si->uses_gmem_map) gfast_prepare(cb), gp_mark(cb, "  (the dispatch itself: the row above is its storage buffers' copy)");
     VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, gx, gy, gz, NULL);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);

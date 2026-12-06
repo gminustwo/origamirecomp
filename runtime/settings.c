@@ -165,10 +165,16 @@ bool settings_on_steam_deck(void) {
 // bandwidth with the CPU, so the texture filtering comes down too, and SMAA stays off.
 void settings_steam_deck_preset(int fps) {
     g_settings.frame_rate = fps == 30 ? 30 : 60;
-    g_settings.res_mode = fps == 30 ? RES_MATCH : RES_Q75;
+    // (Match display for both since Handheld mode: on Overlook Tower 2F, uncapped, 75% gave 73.5 fps and Match 71.0 -
+    // FSR's softer picture for 3.5%; Match with the compute copies off (exec.c gfast_prepare) 81 fps)
+    g_settings.res_mode = RES_MATCH;
     g_settings.upscaler = UPSCALE_FSR1;
     g_settings.antialias = AA_OFF;
     g_settings.aniso = fps == 30 ? 4 : 2;
+    // (the Switch's handheld mode: its 3D at 1152 x 648 instead of 1600 x 900 - on the Deck's screen sharper than the
+    // docked frame scaled down, and its tiled lighting, a compute pass over every one of the game's pixels whatever
+    // the internal resolution, half the work: 14 -> 7.4 ms on Overlook Tower 2F)
+    if (!g_settings.handheld) g_settings.handheld = true, am_switch_mode_changed();
     LOG("[settings] Steam Deck preset: %d fps\n", g_settings.frame_rate);
 }
 
@@ -198,7 +204,7 @@ void settings_load(void) {
         return;
     }
     char line[4400];  // (mods_order / mods_disabled: lists of folder names)
-    bool tip_key = false;
+    bool tip_key = false, mode_key = false;
     for (bool first = true; fgets(line, sizeof line, f); first = false) {
         char key[64];
         char val[4200] = "";
@@ -248,6 +254,7 @@ void settings_load(void) {
         else if (!strcmp(key, "gpu_max_clocks")) g_settings.gpu_max_clocks = atoi(val) != 0;
 
         else if (!strcmp(key, "preload_shaders")) g_settings.preload_shaders = atoi(val) != 0;
+        else if (!strcmp(key, "switch_mode")) g_settings.handheld = !strcmp(val, "handheld"), mode_key = true;
         else if (!strcmp(key, "texture_mods")) g_settings.texture_mods = atoi(val) != 0;
         else if (!strcmp(key, "dump_textures")) g_settings.dump_textures = atoi(val) != 0;
         else if (!strcmp(key, "mods_order")) snprintf(g_settings.mods_order, sizeof g_settings.mods_order, "%s", val);
@@ -363,6 +370,12 @@ void settings_load(void) {
     }
     fclose(f);
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
+    // (a settings file from before Handheld mode, on a Steam Deck: handheld, as its presets now set - sharper and
+    // lighter there than the docked picture scaled down)
+    if (!mode_key && settings_on_steam_deck()) {
+        g_settings.handheld = true;
+        LOG("[settings] Steam Deck: Handheld mode on (a settings file from before the option)\n");
+    }
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!(g_settings.rumble_strength >= 0)) g_settings.rumble_strength = 0;  // (NaN too)
@@ -430,6 +443,7 @@ static void write_settings(void *o) {
         put(o, "gpu_max_clocks = %d\n", g_settings.gpu_max_clocks);
     }
     put(o, "preload_shaders = %d\n", g_settings.preload_shaders);
+    put(o, "switch_mode = %s\n", g_settings.handheld ? "handheld" : "tv");
     put(o, "texture_mods = %d\ndump_textures = %d\n", g_settings.texture_mods, g_settings.dump_textures);
     if (g_settings.mods_order[0]) put(o, "mods_order = %s\n", g_settings.mods_order);
     if (g_settings.mods_disabled[0]) put(o, "mods_disabled = %s\n", g_settings.mods_disabled);

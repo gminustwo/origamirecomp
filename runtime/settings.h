@@ -109,6 +109,9 @@ typedef struct {
     bool gpu_max_clocks; // Advanced: the GPU kept at its top clocks (runtime/nvn/vulkan/turbo.c; Eden's Force maximum clocks)
     int renderer;        // RENDERER_*: the graphics API, from the next start (device.c choose_api; Auto: Vulkan where it
                          // works, else OpenGL through runtime/nvn/gl)
+    bool handheld;       // the Switch's mode as the game sees it (runtime/services/am.c): handheld renders the 3D at
+                         // 1152 x 648 and the picture at 1280 x 720 - Nintendo's own lighter frame for a Switch away
+                         // from its dock; off (TV): docked, 1600 x 900 / 1080p. Saved as switch_mode; applied live
     bool preload_shaders;  // the start screen builds every shader recorded so far before PLAY (runtime/nvn/vulkan/exec.c
                            // vk_preload_start): nothing seen before pops in when it's first drawn in a session
     bool texture_mods;   // the game's textures replaced by the files in mods/ (runtime/nvn/vulkan/texmods.c), from start
@@ -190,8 +193,13 @@ void settings_save(void);
 // Running on a Steam Deck (Linux: Steam's SteamDeck=1, or Valve's Jupiter / Galileo board)
 bool settings_on_steam_deck(void);
 // The Video tab's Steam Deck presets (also a Deck's first start, with no settings file yet): 30 = a steady 30 fps at
-// the screen's resolution, 60 = 60 fps from 75% of it with FSR 1
+// the screen's resolution, 60 = 60 fps at it too; both in Handheld mode
 void settings_steam_deck_preset(int fps);
+// The Switch mode changed (g_settings.handheld): the game is told, as a Switch tells it when it's docked or taken out
+// (runtime/services/am.c)
+void am_switch_mode_changed(void);
+// The mode the game is told: g_settings.handheld, or (test) LARECOMP_HANDHELD=0|1
+bool am_handheld(void);
 // The language code to serve the game ("es", "en-US", ...): the setting, or the host locale for LANG_AUTO
 const char *settings_language(void);
 // That code's name for the menu ("Spanish")
