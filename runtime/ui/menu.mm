@@ -1787,16 +1787,16 @@ static void tab_about(void) {
         bool mc = g_settings.motion_controls;
         if (ImGui::Checkbox("Motion controls (1,000-Fold Arms)", &mc)) { g_settings.motion_controls = mc; settings_save(); }
         snprintf(h, sizeof h, "The game's own Motion Controls setting (pause, Settings -> Motion Controls), here so it's "
-                 "easy to find. Off: the 1,000-Fold Arms move with the stick. On: they move as you move the controller, "
-                 "as with Joy-Con on the Switch - that needs a controller with a gyro and Controller gyro on; without "
-                 "one the arms can't move at all, so leave it off on an Xbox controller. The game starts with it on; "
-                 "OrigamiRecomp keeps it as set here, and a change in the game's own menu changes this too. Your "
-                 "controller: %s.", src);
+                 "easy to find - and on the start screen, Settings -> Prelaunch. On (as on the Switch): the arms move "
+                 "as you move the controller, which needs a controller with a gyro and Controller gyro on. "
+                 "Off: they move with the stick - turn it off on a controller without a gyro (Xbox controllers), or the "
+                 "arms can't move at all. OrigamiRecomp keeps it as set here, and a change in the game's own menu "
+                 "changes this too. Your controller: %s.", src);
         hint(h);
         bool gy = g_settings.gyro;
         if (ImGui::Checkbox("Controller gyro", &gy)) { g_settings.gyro = gy; settings_save(); }
         hint("Your controller's gyro reaches the game, as a Joy-Con's does on the Switch: with Motion controls on, the "
-             "1,000-Fold Arms follow it. Off: the game sees no gyro. Controllers with one: Steam Deck, Steam Controller, "
+             "arms follow it. Off: the game sees no gyro. Controllers with one: Steam Deck, Steam Controller, "
              "DualSense, DualShock 4, Switch Pro Controller, Joy-Con (Xbox controllers have none). Through Steam Input "
              "too: Steam's stand-in controller has no gyro, so the real one's is read directly.");
     }
