@@ -250,8 +250,21 @@ static const char *const k_actions_classic[BIND_KEY_COUNT] = {
     "Move forward", "Move back", "Turn left", "Turn right", "Power Beam", "Ice Beam", "Plasma Beam", "Wave Beam",
     "Power Beam", "Wave Beam", "Ice Beam", "Plasma Beam", "Confirm (A)", "Go back (B)",
 };
+// The Origami King's, in the words of its own button guides and hints (ui.msbt Hud_Guide_*, hint.msbt, battle.msbt:
+// the table showed Metroid Prime's above, as TTYD's did - its issue #1); left blank where the game names none
+static const char *const k_actions_origami[BIND_KEY_COUNT] = {
+    "Jump / Confirm", "Hammer / Back", "Ask Olivia", "Cheer (in battle)", "", "", "Sea Chart, Prof.'s Notes",
+    "Reset View", "", "Throw Confetti, Boost", "Menu", "Help", "", "", "", "Dig",
+    "Move", "Move", "Move", "Move", "", "", "", "",
+    "", "", "", "", "Confirm (A)", "Go back (B)",
+};
 const char *bind_input_action(int slot) {
-    return slot >= 0 && slot < BIND_KEY_COUNT ? (g_gc_on ? k_actions_classic : k_actions)[slot] : "";
+    if (slot < 0 || slot >= BIND_KEY_COUNT) return "";
+    return !PRIME_OPTIONS ? k_actions_origami[slot] : (g_gc_on ? k_actions_classic : k_actions)[slot];
+}
+// The beam keys (X held, then the d-pad) are Metroid Prime's: hidden here and inert
+bool bind_slot_used(int slot) {
+    return PRIME_OPTIONS || slot < BIND_BEAM_POWER || slot > BIND_BEAM_PLASMA;
 }
 
 // fam: 0 Nintendo (and pads SDL doesn't name), 1 Xbox, 2 PlayStation
@@ -492,7 +505,7 @@ static void assign_keys(int slot, const int *keys, int n) {
     int old[BIND_COMBO], nold = bind_key_combo(slot, old), other = -1;
     for (int i = menu ? BIND_PLAY_KEY_COUNT : 0; i < (menu ? BIND_KEY_COUNT : BIND_PLAY_KEY_COUNT) && other < 0 && n; i++) {
         int k[BIND_COMBO], nk = bind_key_combo(i, k);
-        if (i != slot && same_keys(k, nk, keys, n)) other = i;
+        if (i != slot && bind_slot_used(i) && same_keys(k, nk, keys, n)) other = i;
     }
     if (other >= 0) set_keys(other, old, nold);
     set_keys(slot, keys, n);

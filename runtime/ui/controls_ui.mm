@@ -53,7 +53,7 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
     bool dup = false;
     // (two defaults on one button aren't a clash: the GameCube layout's L is the Switch's ZL and L, its R ZR and R)
     for (int i = menu_slot ? BIND_PLAY_KEY_COUNT : 0; i < n; i++)
-        dup |= i != slot && (dev == BIND_DEV_PAD ? g_bind_pad[i] == g_bind_pad[slot] && g_bind_pad[slot] > -1 &&
+        dup |= i != slot && bind_slot_used(i) && (dev == BIND_DEV_PAD ? g_bind_pad[i] == g_bind_pad[slot] && g_bind_pad[slot] > -1 &&
                                                        !(bind_is_default_slot(dev, i) && bind_is_default_slot(dev, slot))
                                                  : same_keys(i, slot));
     if (waiting) { ImGui::PushStyleColor(ImGuiCol_Button, theme::frame_on); pushed++; }
@@ -235,6 +235,7 @@ extern "C" void controls_bindings_draw(float scale) {
                                     BIND_RS_LEFT, BIND_RS_RIGHT, BIND_BEAM_POWER, BIND_BEAM_WAVE, BIND_BEAM_ICE,
                                     BIND_BEAM_PLASMA, BIND_MENU_ACCEPT, BIND_MENU_BACK};
         for (int slot : order) {
+            if (!bind_slot_used(slot)) continue;  // (Metroid Prime's beam keys)
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
