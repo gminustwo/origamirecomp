@@ -515,6 +515,33 @@ static void dl_note(const char *fmt, ...) {
     va_end(ap);
 }
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv) { dl_note("  upload %p %ux%u lv%u", img, w, h, lv); }
+// The draw or dispatch being recorded, for a crash report (vk_crash_note, from rt_fatal_trace): a crash inside the GPU
+// driver's own code while it records one (TTYDRecomp's issue #2: RADV on an RX 7800 XT, in vkCmdDraw) names it. Plain stores
+// per draw, written out only on a crash.
+static struct {
+    volatile int busy;  // 1 draw, 2 dispatch: inside its Vulkan call now (0: the last one returned)
+    int kind;           // the last one's kind
+    uint64_t vs, fs, fs_hash, cs, n;
+    uint32_t count, inst, topo, gx, gy, gz, fmt, w, h;
+    uint8_t indexed, ncolor, depth, oq, xfb, gmem;
+} crash_at;
+void vk_crash_note(void) {
+    if (!crash_at.kind) return;
+    extern uint64_t renderer_present_count(void);
+    const char *when = crash_at.busy == crash_at.kind ? "at the crash, recording" : "before the crash, the last recorded:";
+    if (crash_at.kind == 1)
+        fprintf(stderr, "[gpu] %s draw %llu (frame %llu): vertex shader %llx, fragment shader %llx "
+                "(hash %016llx), %s %u x %u instances, topology %u; %u color targets (the first %ux%u, format %#x), "
+                "depth %s; occlusion query %s, transform feedback %s\n", when, (unsigned long long)crash_at.n,
+                (unsigned long long)renderer_present_count(), (unsigned long long)crash_at.vs, (unsigned long long)crash_at.fs,
+                (unsigned long long)crash_at.fs_hash, crash_at.indexed ? "indexed," : "vertices,", crash_at.count,
+                crash_at.inst, crash_at.topo, crash_at.ncolor, crash_at.w, crash_at.h, crash_at.fmt,
+                crash_at.depth ? "yes" : "no", crash_at.oq ? "on" : "off", crash_at.xfb ? "on" : "off");
+    else
+        fprintf(stderr, "[gpu] %s dispatch %ux%ux%u (frame %llu): compute shader %llx, global memory "
+                "%s\n", when, crash_at.gx, crash_at.gy, crash_at.gz, (unsigned long long)renderer_present_count(),
+                (unsigned long long)crash_at.cs, crash_at.gmem ? "copied to the GPU around it" : "not copied");
+}
 void vk_devlost_dump(void) {
     if (!dl_on) return;
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
@@ -5447,7 +5474,11 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, gx, gy, gz, NULL);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
+    crash_at.kind = crash_at.busy = 2;
+    crash_at.cs = st.program->stages[5].code_addr, crash_at.gx = gx, crash_at.gy = gy, crash_at.gz = gz;
+    crash_at.gmem = cp->si->uses_gmem_map;
     vkCmdDispatch(cb, gx, gy, gz);
+    crash_at.busy = 0;
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
     if (cp->si->uses_gmem_store) vc_mark_sbufs(5);
     stat_dispatches++;
@@ -6904,6 +6935,17 @@ static void draw_(CmdRec *r, bool indexed) {
 
     if (prof) prof_vtx += SDL_GetTicksNS() - prof_t2_;
     // ---- draw
+    crash_at.kind = crash_at.busy = 1;
+    crash_at.n = cum_draws + 1;
+    crash_at.vs = st.program->stages[0].code_addr, crash_at.fs = st.program->stages[1].code_addr;
+    crash_at.fs_hash = g_cur_fs_hash;
+    crash_at.indexed = use_index, crash_at.count = use_index ? icount : count, crash_at.inst = inst;
+    crash_at.topo = (uint32_t)topo0;
+    crash_at.ncolor = (uint8_t)st.rt.ncolor, crash_at.depth = st.rt.depth != NULL;
+    crash_at.w = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->width : 0;
+    crash_at.h = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->height : 0;
+    crash_at.fmt = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->format : 0;
+    crash_at.oq = oq_open, crash_at.xfb = xfb_active;
     if (hud_split.idx || hud_split.inst_side) {  // in parts, each with the box at its side (fragments told where: rscale row 0)
         float ox = vp_ox;
         for (uint32_t s = 0, at = 0, n; hud_split.idx ? s < 3 : at < inst; at += n, s++) {
@@ -6947,6 +6989,7 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         vp_ox = ox, vp_menu_side = 0, vp_menu_clip = false;
     }
+    crash_at.busy = 0;
     stat_draws++;
     cum_draws++;
     if (g_gpuprof_frame && gp_n) {
