@@ -3463,8 +3463,15 @@ static NvnTexture *snap_tex[8];
 static bool snap_ok[8];
 static const char *snap_why[8];
 static const char *snap_reason = "?";
+// A write to texture t (NULL: anything) makes the snapshots of it stale - of another texture object at the same memory
+// too. Each writer names what it writes (draws their attachments, clears their target, copies their destination,
+// shader image stores their image: image_view): a clear, copy or compute dispatch used to make every snapshot stale,
+// and TTYD copied its 1440 x 900 depth buffer again after each clear of some other texture - 13 copies a frame, 2.5 ms
+// of the Steam Deck's 11 (2026-12-07).
 static void snapshots_invalidate(NvnTexture *t) {
-    for (int i = 0; i < 8; i++) if ((!t || snap_tex[i] == t) && snap_ok[i]) { snap_ok[i] = false; snap_why[i] = snap_reason; }
+    for (int i = 0; i < 8; i++)
+        if (snap_ok[i] && (!t || snap_tex[i] == t || (snap_tex[i] && t->addr && snap_tex[i]->addr == t->addr)))
+            snap_ok[i] = false, snap_why[i] = snap_reason;
 }
 
 typedef struct { NvnTexture *key; TexBackend copy; } Snap;
@@ -4940,6 +4947,8 @@ static VkImageView image_view(int stage, const ShaderTexture *im, float sc[2]) {
         LOG("[draw]   image (stage %d): %p %ux%ux%u f%#x target %u addr %llx type %d\n", stage, (void *)e->tex, e->tex->width,
             e->tex->height, e->tex->depth, e->tex->format, e->tex->target, (unsigned long long)e->tex->addr, im->type);
     renderer_mark_gpu_owned(e->tex);
+    snap_reason = "image store";  // (a shader image is stored to: compute dispatches, draws)
+    snapshots_invalidate(e->tex);
     renderer_texture_scale(e->tex, &sc[0], &sc[1]);  // (a render target at the output scale: translate.c emit_sust)
     return vk_view(e->tex, &e->view, e->has_view, true, im->type);
 }
@@ -5374,8 +5383,7 @@ enum { WAIT_DRAW, WAIT_COMPUTE };  // (wait_built's budgets)
 static bool wait_built(_Atomic int *state, void *job, int kind);
 
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
-    snap_reason = "compute"; snapshots_invalidate(NULL);
-    if (!st.program || !gx || !gy || !gz) return;
+    if (!st.program || !gx || !gy || !gz) return;  // (the images it stores to: their snapshots stale in image_view)
     CsProg *cp = compute_program(st.program);
     // A compute shader still being built is waited for, not skipped: what it makes is data the frame's later passes
     // read. TTYD's light culling has variants; one first used as Grubba's scene began took 0.43 s to build, its
@@ -7192,9 +7200,9 @@ static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatIn
 }
 
 static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
-    snap_reason = "buf2tex"; snapshots_invalidate(NULL);
     NvnTexture *t = (NvnTexture *)(uintptr_t)dst->tex;
     if (!t || !src) return;
+    snap_reason = "buf2tex"; snapshots_invalidate(t);
     alias_before_write(t, 0, "upload");
     vk_end_pass();
     const FormatInfo *fi;
@@ -7367,9 +7375,9 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
 }
 
 static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags) {
-    snap_reason = "tex2tex"; snapshots_invalidate(NULL);
     NvnTexture *st_ = (NvnTexture *)(uintptr_t)src->tex, *dt = (NvnTexture *)(uintptr_t)dst->tex;
     if (!st_ || !dt) return;
+    snap_reason = "tex2tex"; snapshots_invalidate(dt);
     vk_end_pass();
     if (dl_on == 2) renderer_flush();  // (LARECOMP_VK_DEVLOST_TRACE=2: each copy its own submission, waited on)
     gp_mark(vk_cmd(), "copy texture %ux%u -> %ux%u", st_->width, st_->height, dt->width, dt->height);
@@ -8248,8 +8256,9 @@ static void exec_list(uint64_t handle, int depth) {
         }
         case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
         case CMD_CLEAR_COLOR: {
-            snap_reason = "clear-color"; snapshots_invalidate(NULL);
             int index = (int)r->x[0];
+            snap_reason = "clear-color";
+            if (index < st.rt.ncolor && st.rt.color[index]) snapshots_invalidate(st.rt.color[index]);
             static int log_clears = -1;
             if (log_clears < 0) log_clears = getenv("LARECOMP_LOG_CLEARS") != NULL;
             if (log_clears && index < st.rt.ncolor && st.rt.color[index])
@@ -8275,7 +8284,7 @@ static void exec_list(uint64_t handle, int depth) {
                 LOG("[cclear] frame %llu texture @%llx %ux%u f%#x target %u mask %#x: %g %g %g %g\n",
                     (unsigned long long)renderer_present_count(), (unsigned long long)t->addr, t->width, t->height, t->format,
                     t->target, (uint32_t)r->x[4], ct->color[0], ct->color[1], ct->color[2], ct->color[3]);
-            snap_reason = "clear-texture"; snapshots_invalidate(NULL);
+            snap_reason = "clear-texture"; snapshots_invalidate(t);
             alias_before_write(t, 0, "clear");
             RtState saved = st.rt;
             int32_t sc[4];
@@ -8297,7 +8306,8 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_CLEAR_DEPTH_STENCIL:
-            snap_reason = "clear-depth"; snapshots_invalidate(NULL);
+            snap_reason = "clear-depth";
+            if (st.rt.depth) snapshots_invalidate(st.rt.depth);
             if (ct_on() && st.rt.depth)
                 LOG("[ct] clear-depth %p d%d s%d sc %d %d %d %d\n", (void *)st.rt.depth, r->x[0] != 0, r->x[2] != 0, st.scissor[0][0],
                     st.scissor[0][1], st.scissor[0][2], st.scissor[0][3]);
