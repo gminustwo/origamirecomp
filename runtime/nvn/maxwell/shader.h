@@ -144,6 +144,9 @@ typedef struct {
                      // [GMAP_MAX].x = count)
 extern uint64_t maxwell_gmem_base, maxwell_gmem_size;
 extern bool maxwell_gmem_window;  // (GLSL) global memory is a window onto the heap: GBase says where (set by the renderer)
+// (GLSL compute) loads and stores look in the dispatch's device-local copies first (GMap / GFast: exec.c gfast_prepare);
+// false where the renderer makes no copies (a GPU sharing the CPU's memory): straight to the heap (set by the renderer)
+extern bool maxwell_cs_gmem_map;
 extern uint32_t maxwell_smem_size;  // (GLSL compute) the program's shared memory in bytes, 0 unknown (set by the renderer)
 // (GLSL vertex, not before a geometry shader) the clip distances a shader writes (attributes 0x2c0 - 0x2dc) as
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
