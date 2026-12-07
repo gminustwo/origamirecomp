@@ -141,7 +141,7 @@ static void recompute_keyboard(void) {
     // directions on the stick, below)
     int beam = -1;
     for (int i = 0; i < 4; i++)
-        if (key_on[BIND_BEAM_POWER + i]) {
+        if (key_on[BIND_BEAM_POWER + i] && bind_slot_used(BIND_BEAM_POWER + i)) {
             if (bind_gamecube_active()) beam = i;
             else b |= 1ull << BTN_X | 1ull << beam_dir[i];
         }

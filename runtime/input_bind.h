@@ -49,7 +49,8 @@ extern int16_t g_bind_key[BIND_KEY_COUNT];  // SDL_Scancode / BIND_MOUSE_* per i
 extern int16_t g_bind_key_mod[BIND_KEY_COUNT][BIND_MODS];
 
 const char *bind_input_name(int slot);         // "A", "D-pad Up", "Left stick Up"
-const char *bind_input_action(int slot);       // what Metroid Prime does with it on foot ("Shoot beam"), or ""
+const char *bind_input_action(int slot);       // what the game does with it ("Jump / Confirm"), or ""
+bool bind_slot_used(int slot);                 // false: an input this game has no use for (Metroid Prime's beam keys)
 const char *bind_pad_label(int host, int fam); // controller button in the pad family's own words (fam: input_pad_family)
 const char *bind_key_label(int host);          // key or mouse button name, as origamirecomp.ini stores it
 // a keyboard binding's keys as the UI shows them, "E + 1" (n: buf's size); buf
