@@ -1559,9 +1559,16 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     if (c->flow_struct) {  // (flow_loops) a jump: pc set, and the rest of its block an else, closed at the block's end
         uint64_t t12 = w & 0xfff0000000000000ull;
         bool bra = (w & 0xfff0000000000020ull) == 0xe240000000000000ull, exit = t12 == 0xe300000000000000ull;
-        if (bra || exit || (w & 0xfff8000000000000ull) == 0xf0f8000000000000ull || t12 == 0xe340000000000000ull ||
-            t12 == 0xe350000000000000ull) {  // BRA / EXIT / SYNC / BRK / CONT
-            uint32_t to = bra ? norm_target((int64_t)pc + 8 + sbits(w, 20, 24)) : exit ? 0xFFFFFFFFu : c->flow_to[pc / 8];
+        bool brx = (w & 0xfff0000000000020ull) == 0xe250000000000000ull;
+        if (bra || exit || brx || (w & 0xfff8000000000000ull) == 0xf0f8000000000000ull || t12 == 0xe340000000000000ull ||
+            t12 == 0xe350000000000000ull) {  // BRA / EXIT / BRX / SYNC / BRK / CONT
+            char set[160];  // (pc set to where it goes: a BRX's computed as below - one of its table's places)
+            if (brx)
+                snprintf(set, sizeof set, "{ uint t = %uu + %s + 0x%08xu; if (((t >> 3) & 3u) == 0u) t += 8u; pc = t; }", pc + 8,
+                         R((int)bits(w, 8, 8)), (uint32_t)sbits(w, 20, 24));
+            else
+                snprintf(set, sizeof set, "pc = %uu;",
+                         bra ? norm_target((int64_t)pc + 8 + sbits(w, 20, 24)) : exit ? 0xFFFFFFFFu : c->flow_to[pc / 8]);
             int test = bra || exit ? (int)bits(w, 0, 5) : 15;
             if (bra) c->uses_branches = true;
             char cond[64] = "";
@@ -1571,8 +1578,8 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                 size_t n = strlen(cond);
                 snprintf(cond + n, sizeof cond - n, "%s%s", n ? " && " : "", cc_cond(c, test));
             }
-            if (cond[0]) sp(&c->body, "    if (%s) { pc = %uu; } else {\n", cond, to);
-            else sp(&c->body, "    pc = %uu;\n    if (false) {\n", to);  // (what follows, up to the next label: never runs)
+            if (cond[0]) sp(&c->body, "    if (%s) { %s } else {\n", cond, set);
+            else sp(&c->body, "    %s\n    if (false) {\n", set);  // (what follows, up to the next label: never runs)
             c->open_blocks++;
             return;
         }
@@ -3180,6 +3187,7 @@ static size_t code_end(const uint8_t *blob, size_t max_size, int stage, size_t *
 // branch or branch target inside it - the cases are the table's K + 1 entries, and only they are labeled.
 typedef struct { size_t at, from, clamp; uint32_t off, count; } BrxSite;  // the BRX, its IMNMX (or SHL: clamp_before);
                                                                     // the IMNMX; the table: c1 + off, count words
+typedef struct { size_t at; uint32_t n, to[256]; } BrxTargets;  // a BRX's places (pc), from its table (brx_label)
 
 // whether an instruction might write register r: its destination field (bits 0-7) - with the three after it for the
 // memory, texture and other 0x8...-0xf... ops (vector results: TEX, LD.128, ALD), as many as an LDC loads, two for the
@@ -3305,23 +3313,25 @@ uint32_t maxwell_jump_tables(const uint8_t *blob, size_t max_size, int stage) {
 }
 
 // the BRX's targets from their tables in c1, labeled: false (nothing labeled) when a BRX isn't the chain, an entry is no
-// instruction of the code, or a target lands inside a chain
-static bool brx_label(const uint64_t *code, size_t end, uint8_t *label, const uint8_t *c1) {
+// instruction of the code, or a target lands inside a chain. bt (64 entries): each BRX's targets, *nbt of them.
+static bool brx_label(const uint64_t *code, size_t end, uint8_t *label, const uint8_t *c1, BrxTargets *bt, int *nbt) {
     BrxSite s[64];
     int n = brx_sites(code, end, label, s, 64);
     if (n <= 0) return false;
     uint8_t *t = calloc(end, 1);
     bool ok = true;
     for (int i = 0; i < n && ok; i++) {
+        bt[i].at = s[i].at, bt[i].n = 0;
         for (uint32_t k = 0; k < s[i].count && ok; k++) {
             uint32_t e;
             memcpy(&e, c1 + s[i].off + 4 * k, 4);
             uint32_t to = (uint32_t)(s[i].at * 8 + 8) + e + (uint32_t)sbits(code[s[i].at], 20, 24);  // (as the BRX does it)
             if (((to >> 3) & 3u) == 0u) to += 8u;
             ok = to % 8 == 0 && to / 8 >= 1 && to / 8 < end;
-            if (ok) t[to / 8] = 1;
+            if (ok) t[to / 8] = 1, bt[i].to[bt[i].n++] = to;
         }
     }
+    *nbt = n;
     for (int i = 0; i < n && ok; i++)
         for (size_t j = s[i].from + 1; j <= s[i].at && ok; j++) ok = !t[j];
     for (int i = 0; i < n && ok; i++)  // (a switch on a case clamped before: no other BRX's case between, from outside)
@@ -3341,16 +3351,15 @@ static bool brx_label(const uint64_t *code, size_t end, uint8_t *label, const ui
     return ok;
 }
 
-// where the instructions end: the constants (c1) when the key says where they are, else max_size - the same either
-// way (exec.c translates with the constants' offset as max_size, a recorded program with its recorded size)
 // Where each SYNC / BRK / CONT goes, worked out here rather than kept on stacks in the shader. The GPU's SSY / PBK /
 // PCNT entries are one stack (emit_insn); SYNC goes to the newest SSY entry's target, dropping it and everything
 // pushed after it, BRK the same with PBK, CONT to the newest PCNT entry's target, keeping it. Followed from the first
 // instruction along every path (a predicated or condition-code branch both ways), each instruction must be reached
 // with the same stack every time: then every SYNC / BRK / CONT has one target, flow_to[its instruction] (0xfffff:
-// out of range - the shader ends, as the switch's default does). false - leave the stacks in the shader - for a
-// stack that differs between paths or grows past 16, a BRX (jump tables), or other flow (calls, returns, long jumps).
-static bool static_flow(const uint64_t *code, size_t end, uint32_t *flow_to) {
+// out of range - the shader ends, as the switch's default does). A BRX goes to each place its jump table holds (bt,
+// nbt: brx_label). false - leave the stacks in the shader - for a stack that differs between paths or grows past 16,
+// a BRX without its table, or other flow (calls, returns, long jumps).
+static bool static_flow(const uint64_t *code, size_t end, uint32_t *flow_to, const BrxTargets *bt, int nbt) {
     enum { DEPTH = 16 };
     int8_t *depth = malloc(end + 1);
     uint32_t *stk = malloc((end + 1) * DEPTH * sizeof *stk);  // (entries: kind << 24 | target pc; kind 1 SSY 2 PBK 3 PCNT)
@@ -3418,7 +3427,12 @@ static bool static_flow(const uint64_t *code, size_t end, uint32_t *flow_to) {
         } else if ((w & 0xfff8000000000000ull) == 0xf0f0000000000000ull) {  // DEPBAR
             REACH(next, s, n);
         } else {
-            ok = false;  // (BRX, JMP, CAL, RET, PRET, LONGJMP...: as before, with the stacks)
+            int k = 0;  // a BRX: every place in its table; anything else (JMP, CAL, RET, PRET, LONGJMP...): as before
+            if ((w & 0xfff0000000000020ull) == 0xe250000000000000ull)
+                while (k < nbt && bt[k].at != i) k++;
+            if ((w & 0xfff0000000000020ull) != 0xe250000000000000ull || k == nbt) { ok = false; break; }
+            for (uint32_t q = 0; q < bt[k].n && ok; q++) REACH(bt[k].to[q] / 8, s, n);
+            if (guarded) REACH(next, s, n);
         }
     }
 #undef REACH
@@ -3440,8 +3454,8 @@ static bool static_flow(const uint64_t *code, size_t end, uint32_t *flow_to) {
 // block by two ways ran it, and a barrier in it, once for each - more barriers than the other groups, which then read
 // shared memory too early (Origami King's lighting: a pixel off in each 16 x 16 tile). Loops: *pa[k] .. *pb[k]
 // (instruction indices, outer before inner); false: more than 32 deep.
-static bool flow_loops(const uint64_t *code, size_t end, const uint8_t *label, const uint32_t *flow_to, size_t **pa,
-                       size_t **pb, size_t *pn) {
+static bool flow_loops(const uint64_t *code, size_t end, const uint8_t *label, const uint32_t *flow_to,
+                       const BrxTargets *bt, int nbt, size_t **pa, size_t **pb, size_t *pn) {
     size_t *rend = malloc((end + 1) * sizeof *rend), *a = NULL, *b = NULL, n = 0;
     if (!rend) return false;
     for (size_t i = end, e = end - 1; i-- > 0;) {  // (each instruction's block's last instruction)
@@ -3451,14 +3465,23 @@ static bool flow_loops(const uint64_t *code, size_t end, const uint8_t *label, c
     for (size_t i = 0; i < end; i++) {
         uint64_t w = code[i], t12 = w & 0xfff0000000000000ull;
         if (i % 4 == 0 || (bits(w, 16, 3) == PT && bits(w, 19, 1))) continue;  // (scheduling words; never runs)
-        uint32_t t;
-        if ((w & 0xfff0000000000020ull) == 0xe240000000000000ull) t = norm_target((int64_t)i * 8 + 8 + sbits(w, 20, 24));
+        uint32_t one, nt = 1;
+        const uint32_t *ts = &one;  // (its places: one, or a BRX's table)
+        if ((w & 0xfff0000000000020ull) == 0xe240000000000000ull) one = norm_target((int64_t)i * 8 + 8 + sbits(w, 20, 24));
         else if ((w & 0xfff8000000000000ull) == 0xf0f8000000000000ull || t12 == 0xe340000000000000ull || t12 == 0xe350000000000000ull)
-            t = flow_to[i];
-        else continue;
-        if ((size_t)(t / 8) >= end || t / 8 > i) continue;  // (forward, or out: the shader ends)
-        a = realloc(a, (n + 1) * sizeof *a), b = realloc(b, (n + 1) * sizeof *b);
-        a[n] = t / 8, b[n] = rend[i], n++;
+            one = flow_to[i];
+        else if ((w & 0xfff0000000000020ull) == 0xe250000000000000ull) {
+            int k = 0;
+            while (k < nbt && bt[k].at != i) k++;
+            if (k == nbt) continue;
+            ts = bt[k].to, nt = bt[k].n;
+        } else continue;
+        for (uint32_t q = 0; q < nt; q++) {
+            uint32_t t = ts[q];
+            if ((size_t)(t / 8) >= end || t / 8 > i) continue;  // (forward, or out: the shader ends)
+            a = realloc(a, (n + 1) * sizeof *a), b = realloc(b, (n + 1) * sizeof *b);
+            a[n] = t / 8, b[n] = rend[i], n++;
+        }
     }
     free(rend);
     for (bool again = true; again;) {  // overlapping stretches merged (nested ones kept), duplicates dropped
@@ -3489,6 +3512,8 @@ static bool flow_loops(const uint64_t *code, size_t end, const uint8_t *label, c
     return true;
 }
 
+// where the instructions end: the constants (c1) when the key says where they are, else max_size - the same either
+// way (exec.c translates with the constants' offset as max_size, a recorded program with its recorded size)
 static size_t code_limit(size_t max_size, const ShaderKey *key) {
     size_t c1 = key && key->cb1_at ? (size_t)key->cb1_at * 256 : 0;
     return c1 && c1 < max_size ? c1 : max_size;
@@ -3585,7 +3610,10 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         (void)is_branch_target_op;
     }
     // BRX: the cases of its jump table (with the constants: key->cb1_at), or any instruction
-    if (brx && !(key && key->cb1_at && brx_label((const uint64_t *)code, end, label, blob + (size_t)key->cb1_at * 256)))
+    BrxTargets *bt = brx ? calloc(64, sizeof *bt) : NULL;
+    int nbt = 0;
+    if (brx && !(bt && key && key->cb1_at &&
+                 brx_label((const uint64_t *)code, end, label, blob + (size_t)key->cb1_at * 256, bt, &nbt)))
         memset(label, 1, end), info->every_case = true;
     // translate
     bool dbg = maxwell_dbg_code && blob == maxwell_dbg_code && stage == STAGE_FRAGMENT;
@@ -3596,9 +3624,9 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     // as before
     static int no_static = -1;
     if (no_static < 0) no_static = getenv("LARECOMP_NO_STATIC_FLOW") != NULL;
-    if (any_branch && !brx && !no_static && end) {
+    if (any_branch && !info->every_case && !no_static && end) {
         c->flow_to = malloc(end * sizeof *c->flow_to);
-        if (c->flow_to && static_flow((const uint64_t *)code, end, c->flow_to)) c->flow_static = true;
+        if (c->flow_to && static_flow((const uint64_t *)code, end, c->flow_to, bt, nbt)) c->flow_static = true;
     }
     // ...and then blocks and loops, no switch (GLSL vertex, fragment and compute). (test) LARECOMP_NO_FLOW_STRUCT=1: the
     // switch as before
@@ -3608,7 +3636,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
     int nopen = 0, nloops = 0;
     bool block_open = false;
     if (c->flow_static && c->glsl && !no_struct && (stage == STAGE_VERTEX || stage == STAGE_FRAGMENT || stage == STAGE_COMPUTE))
-        c->flow_struct = flow_loops((const uint64_t *)code, end, label, c->flow_to, &lp_a, &lp_b, &nlp);
+        c->flow_struct = flow_loops((const uint64_t *)code, end, label, c->flow_to, bt, nbt, &lp_a, &lp_b, &nlp);
     for (size_t i = 0; i < end && !c->fail; i++) {
         if (i % 4 == 0) continue;
         uint32_t pc = (uint32_t)(i * 8);
@@ -3648,6 +3676,7 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
            (uint32_t)(lp_b[open_lp[nopen - 1]] * 8));
     free(lp_a);
     free(lp_b);
+    free(bt);
     free(label);
     free(c->flow_to);
     c->flow_to = NULL;
