@@ -14,6 +14,7 @@
 #include "../ipc.h"
 #include "../romfs_build.h"
 #include "../mods.h"
+#include "../save_sync.h"
 #include "../../third_party/zstd/zstd.h"  // (builtin_file_changes)
 
 #define FS_PATH_NOT_FOUND MAKE_RESULT(2, 1)
@@ -875,8 +876,10 @@ static bool sync_file(const char *path) {
 }
 
 // The game's Commit: each working copy synced and renamed over its file (then the folder synced, where that's how a
-// rename reaches the disk). One that can't be is dropped, the committed file kept as it was.
+// rename reaches the disk). One that can't be is dropped, the committed file kept as it was. Save sync is told (it
+// uploads the save once its commits have stopped for a few seconds: runtime/save_sync.c - only a flag here).
 static void commit(HostFs *fs) {
+    if (fs->journaled) recomp_saves_write_begin();
     for (int i = 0; i < fs->npending; i++) {
         const char *path = fs->pending[i];
         char work[1200];
@@ -902,6 +905,7 @@ static void commit(HostFs *fs) {
         LOG("[save] committed %s (%lld bytes)\n", path, (long long)sb.st_size);
     }
     fs->npending = 0;
+    if (fs->journaled) recomp_saves_write_end();
 }
 
 // The game closed the file / directory / mount: the host one too (they used to stay open for the whole run)

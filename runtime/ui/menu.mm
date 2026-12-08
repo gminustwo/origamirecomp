@@ -33,6 +33,7 @@ void controls_bindings_draw(float scale);  // controls_ui.mm
 #include "../hle/atmocheats.h"
 #include "../discord.h"
 #include "../report.h"
+#include "../save_sync.h"
 
 }
 // (runtime/ui/achievements_ui.mm)
@@ -1303,6 +1304,54 @@ static void tab_audio(void) {
 // "Restart Game" here while it was still LAS Recomp's) or out to the desktop. Each asks first (progress since the
 // last save is lost); B / Esc or Cancel backs out.
 extern "C" void rt_request_reboot(int kind);  // runtime/main.c (RT_REBOOT_TITLE = 2: the start screen)
+
+// Quit tab, "Save sync" (runtime/save_sync.c; nothing of it unless it's on - user/save_server.json): the save server's
+// latest answer; when this device's save and the server's both changed, which to keep (each asks first, as Quit does).
+// The game has its save by now: the server's replaces it at the next start.
+static void sync_rows(void) {
+    RecompSavesStatus st;
+    recomp_saves_status(&st);
+    static int ask;  // 1: keep this device's save?  2: use the server's?
+    if (st.phase != RECOMP_SAVES_CONFLICT ||
+        (ask && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))))
+        ask = 0;
+    if (st.phase == RECOMP_SAVES_OFF) return;
+    opt_section("Save sync");
+    if (st.phase != RECOMP_SAVES_CONFLICT) {
+        static const char *const word[] = {"", "Asking...", "Synced", "Uploading...", "Downloading...", "", "Not reachable",
+                                           "Failed"};
+        bool down = (st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED) && recomp_saves_active();
+        char d[400];
+        snprintf(d, sizeof d, "%s%s", st.text, down ? "\n\nA / click: ask the server again." : "");
+        if (opt_action(down ? "Try again" : "Save server", word[st.phase & 7], d) && down) recomp_saves_retry();
+        return;
+    }
+    char here[400], there[500];
+    snprintf(here, sizeof here, "%s\n\nThis device's save was last changed %s.", st.text,
+             st.local_when[0] ? st.local_when : "at an unknown time");
+    snprintf(there, sizeof there, "%s\n\nThe server's newest save is from %s, %s%s%s.", st.text,
+             st.server_device[0] ? st.server_device : "another device", st.server_when, st.server_note[0] ? ", in " : "",
+             st.server_note);
+    opt_action("This device's save", st.local_when, here);
+    opt_action("The server's save", st.server_device, there);
+    const char *keep_d = "This device's save goes up to the server; your other devices get it at their next start. The "
+                         "server keeps the other save in its history.";
+    const char *use_d = "The server's save replaces this device's at the next start (Quit to Start Screen, or start "
+                        "OrigamiRecomp again); this device's is kept as a copy in user/save-sync/backups. Until then, "
+                        "nothing goes up to the server.";
+    if (!ask) {
+        if (opt_action("Keep this device's save", "", keep_d)) ask = 1;
+        if (opt_action("Use the server's save", "", use_d)) ask = 2;
+    } else {
+        if (opt_action(ask == 1 ? "Yes, keep this device's save" : "Yes, use the server's save", "", ask == 1 ? keep_d : use_d)) {
+            if (ask == 1) recomp_saves_keep_local();
+            else recomp_saves_use_server();
+            ask = 0;
+        }
+        if (opt_action("Cancel", "", "Decides later: nothing goes up to the server until you choose.")) ask = 0;
+    }
+}
+
 static void tab_quit(float scale, bool in_game) {
     static int ask;  // 0: the two choices; 1: start screen?; 2: desktop?
     if (ask && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
@@ -1332,6 +1381,7 @@ static void tab_quit(float scale, bool in_game) {
         }
         if (opt_action("Cancel", "", "Stays where you are.")) ask = 0;
     }
+    sync_rows();
     opt_end();
 }
 

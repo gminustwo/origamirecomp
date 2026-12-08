@@ -39,6 +39,7 @@ extern "C" {
 #include "romfs_build.h"
 #include "nup.h"
 #include "saveimport.h"
+#include "save_sync.h"
 #include "settings.h"
 #include "update.h"
 #include "input_bind.h"
@@ -1254,6 +1255,7 @@ static void saves_section(float sc) {
         char backup[1200], msg[600];
         bool ok = saves_import(&chosen, backup, sizeof backup, msg, sizeof msg);
         result = msg, result_failed = !ok;
+        if (ok) recomp_saves_retry();  // (save sync, when on: asks the server again - the imported save goes up)
         if (ok && backup[0]) {
             const char *base = strrchr(backup, '/');
             result += std::string(" The save you had is kept (") + (base ? base + 1 : backup) +
@@ -1363,6 +1365,118 @@ static void saves_section(float sc) {
     }
 }
 
+// Save sync (runtime/save_sync.c; nothing of it shows unless it's on - user/save_server.json): the save server's latest
+// answer, under Settings > Prelaunch. When this device's save and the server's both changed, the main page asks which
+// to keep as well (sync_popup); each answer asks first, as Delete game files does.
+static const char *sync_word(const RecompSavesStatus &st) {  // (the main page's status line)
+    switch (st.phase) {
+    case RECOMP_SAVES_CHECKING: return "asking the server...";
+    case RECOMP_SAVES_SYNCED: return "up to date";
+    case RECOMP_SAVES_UPLOADING: return "uploading...";
+    case RECOMP_SAVES_DOWNLOADING: return "downloading the server's save...";
+    case RECOMP_SAVES_CONFLICT: return "two different saves - choose one";
+    case RECOMP_SAVES_OFFLINE: return "the server isn't reachable";
+    default: return "failed (Settings > Prelaunch)";
+    }
+}
+
+static void sync_sides(const RecompSavesStatus &st) {  // a conflict's two saves
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(theme::warn, "%s", st.text);
+    ImGui::Text("This device's save: last changed %s", st.local_when[0] ? st.local_when : "(unknown)");
+    ImGui::Text("The server's save: from %s at %s%s%s", st.server_device[0] ? st.server_device : "another device",
+                st.server_when, st.server_note[0] ? ", in " : "", st.server_note);
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+}
+
+static int g_sync_ask;  // the answer being asked about: 1 keep this device's save, 2 use the server's
+static void sync_answers(float sc) {
+    if (ImGui::Button("Keep this device's save")) g_sync_ask = 1, ImGui::OpenPopup("##syncask");
+    ImGui::SameLine();
+    if (ImGui::Button("Use the server's save")) g_sync_ask = 2, ImGui::OpenPopup("##syncask");
+    if (ImGui::BeginPopupModal("##syncask", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+        bool keep = g_sync_ask == 1;
+        ImGui::PushFont(g_font_menu);
+        ImGui::TextColored(theme::warn, "%s", keep ? "Keep this device's save?" : "Use the server's save?");
+        ImGui::PopFont();
+        ImGui::TextUnformatted(keep ? "It goes up to the server, and your other devices get it at their next start."
+                                    : "It replaces this device's save before the game starts.");
+        ImGui::TextDisabled("%s", keep ? "The server keeps the other save in its history."
+                                       : "This device's save is kept as a copy in user/save-sync/backups.");
+        ImGui::Spacing();
+        if (ImGui::Button(keep ? "Keep this device's" : "Use the server's", ImVec2(300 * sc, 0))) {
+            if (keep) recomp_saves_keep_local();
+            else recomp_saves_use_server();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        bool cancel = ImGui::Button("Cancel", ImVec2(220 * sc, 0));
+        ImGui::SetItemDefaultFocus();  // (Cancel: a second A press decides nothing)
+        if (cancel || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+static void sync_section(float sc) {  // Settings > Prelaunch
+    RecompSavesStatus st;
+    recomp_saves_status(&st);
+    if (st.phase == RECOMP_SAVES_CONFLICT) {
+        sync_sides(st);
+        sync_answers(sc);
+        return;
+    }
+    bool down = st.phase == RECOMP_SAVES_OFFLINE || st.phase == RECOMP_SAVES_FAILED;
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(down ? theme::warn : theme::text_dim, "%s", st.text);
+    ImGui::PopTextWrapPos();
+    if (down && recomp_saves_active() && ImGui::Button("Try again")) recomp_saves_retry();  // (not for an unreadable save_server.json)
+}
+
+// The main page: the server's answer is that both saves changed - which to keep, before PLAY (asked once for each
+// newest save of the server's; Decide later leaves it in Settings > Prelaunch)
+static bool g_sync_closed;
+static void sync_popup(float s) {
+    RecompSavesStatus st;
+    recomp_saves_status(&st);
+    static int asked_rev = -1;
+    if (st.phase == RECOMP_SAVES_CONFLICT && !st.booted && st.server_rev != asked_rev &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        asked_rev = st.server_rev;
+        ImGui::OpenPopup("##syncconflict");
+    }
+    ImVec2 ds = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.85f, 900 * s), 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, theme::panel);
+    bool open = ImGui::BeginPopupModal("##syncconflict", NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    if (!open) return;
+    bool asking = ImGui::IsPopupOpen("##syncask");  // (B / Esc is that question's: Cancel)
+    ImGui::SetWindowFontScale(1.15f);
+    ImGui::PushFont(g_font_menu);
+    ImGui::TextColored(theme::heading, "Save sync: which save?");
+    ImGui::PopFont();
+    sync_sides(st);
+    sync_answers(s);
+    ImGui::SameLine();
+    bool later = ImGui::Button("Decide later");
+    ImGui::SetItemDefaultFocus();  // (a stray A press decides nothing)
+    if (later || st.phase != RECOMP_SAVES_CONFLICT ||
+        (!asking && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))))
+        ImGui::CloseCurrentPopup(), g_sync_closed = true;  // (the controller's cursor back on PLAY)
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextDisabled("Decide later: PLAY uses this device's save, and nothing goes up to the server until you choose "
+                        "(Settings > Prelaunch > Save sync).");
+    ImGui::PopTextWrapPos();
+    ImGui::EndPopup();
+}
+
 static void prelaunch_tab(float sc) {
     auto heading = [&](const char *t) {
         ImGui::PushFont(g_font_menu);
@@ -1415,6 +1529,16 @@ static void prelaunch_tab(float sc) {
     saves_section(sc);
     ImGui::Spacing();
     ImGui::Spacing();
+    {
+        RecompSavesStatus st;
+        recomp_saves_status(&st);
+        if (st.phase != RECOMP_SAVES_OFF) {
+            heading("Save sync");
+            sync_section(sc);
+            ImGui::Spacing();
+            ImGui::Spacing();
+        }
+    }
     heading("Updates");  // (runtime/update.c)
     {
         UpdateInfo u;
@@ -1817,7 +1941,7 @@ extern "C" void launcher_run(const char *root) {
                 bool hov = false;
                 ImGui::SetCursorPosX(x0);
                 static bool focused_once;
-                if (!focused_once) { ImGui::SetKeyboardFocusHere(); focused_once = true; }
+                if (!focused_once || g_sync_closed) { ImGui::SetKeyboardFocusHere(); focused_once = true, g_sync_closed = false; }
                 bool pressed = menu_item("PLAY", status.empty(), &hov);
                 // first PLAY ever: how to reach our menu, then the game
                 if (pressed) {
@@ -1837,6 +1961,7 @@ extern "C" void launcher_run(const char *root) {
                     was = upd_s;
                 }
                 update_popup(s);
+                sync_popup(s);  // (save sync: both saves changed - which to keep)
                 ImGui::SetCursorPosX(x0);
                 if (g_refocus == SETTINGS) ImGui::SetKeyboardFocusHere(), g_refocus = MAIN;  // (back from Settings: it
                 if (menu_item("SETTINGS", true)) {                                             //  stays selected)
@@ -2070,6 +2195,15 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::TextColored(theme::warn, "!  %s", busy ? "Setting up the game files..." : status.c_str());
                 ImGui::SetCursorPosX(x0);
                 ImGui::TextDisabled("Set up the game files to play.");
+            }
+            {   // save sync, when it's on (runtime/save_sync.c)
+                RecompSavesStatus st;
+                recomp_saves_status(&st);
+                if (st.phase != RECOMP_SAVES_OFF) {
+                    bool warn = st.phase == RECOMP_SAVES_CONFLICT || st.phase == RECOMP_SAVES_FAILED;
+                    ImGui::SetCursorPosX(x0);
+                    ImGui::TextColored(warn ? theme::warn : theme::text_dim, "Save sync: %s", sync_word(st));
+                }
             }
             if (const char *f = getenv("LARECOMP_LAUNCHER_FONT")) {  // (test) which typeface this window shows
                 const char *b = strrchr(f, '/');

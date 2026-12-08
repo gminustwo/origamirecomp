@@ -16,6 +16,7 @@
 #include "settings.h"
 #include "hle.h"
 #include "kernel.h"
+#include "save_sync.h"
 
 const char *g_romfs_dir;
 
@@ -273,6 +274,7 @@ int main(int argc, char **argv) {
         }
         return r;
     }
+    save_sync_start();  // (on with user/save_server.json: the server is asked now, while the start screen is up)
     if (options.play && !prime_game_ready(root)) {
         skip_launcher = false;
         app_cli_mark_done(options.done, false, NULL);  // (RecompLauncher sets the game up again next time)
@@ -287,9 +289,11 @@ int main(int argc, char **argv) {
             extern void launcher_run(const char *root);
             launcher_run(root);
         }
+        recomp_saves_before_boot();  // (save sync: the server's answer first - a newer save goes in before the game reads it)
         boot(root);
         int kind = ui_run();  // window and input on the main thread; returns when a reboot is requested
         teardown();
+        recomp_saves_resume();  // (save sync: the next boot is checked with the server again)
         title = kind == RT_REBOOT_TITLE;
     }
 }

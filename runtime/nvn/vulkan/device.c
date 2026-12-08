@@ -36,6 +36,7 @@ void vk_shader_record_init(void);
 void vk_preload_start(void);
 void vk_preload_exit(void);
 void log_finish(const char *how);  // runtime/log.c
+void recomp_saves_finish(void);    // runtime/sync (save sync: runtime/save_sync.c)
 void texmods_init(void);        // texmods.c: Video tab "Texture mods"
 void texmods_dump_frame(void);  // ("Dump textures": written between frames)
 
@@ -1278,6 +1279,7 @@ static void quick_exit_handler(void) {
         vk_preload_exit();
     }
     if (trace) LOG("[vk] exit: terminating\n");
+    recomp_saves_finish();  // (save sync: a save that changed goes up - a few seconds at most; runtime/save_sync.c)
     log_finish("the program ended");  // (the session log's last line: this ends the process before log.c's own)
     fflush(stdout);
     fflush(stderr);
