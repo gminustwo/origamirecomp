@@ -525,7 +525,18 @@ static struct {
     uint32_t count, inst, topo, gx, gy, gz, fmt, w, h;
     uint8_t indexed, ncolor, depth, oq, xfb, gmem;
 } crash_at;
+// The pipeline this thread is building (build_pipeline / build_compute: a crash inside the driver's shader compiler
+// names the program - its translation key is LARECOMP_SAVE_PRE_GLSL's file name)
+static __thread uint64_t building_ckey, building_code[2];
+static __thread int building;  // 1 graphics, 2 compute
 void vk_crash_note(void) {
+    if (building == 1)
+        fprintf(stderr, "[gpu] at the crash, this thread was building a pipeline: vertex shader %llx, fragment shader "
+                "%llx, translation key %016llx\n", (unsigned long long)building_code[0],
+                (unsigned long long)building_code[1], (unsigned long long)building_ckey);
+    if (building == 2)
+        fprintf(stderr, "[gpu] at the crash, this thread was building a compute pipeline: compute shader %llx\n",
+                (unsigned long long)building_code[0]);
     if (!crash_at.kind) return;
     extern uint64_t renderer_present_count(void);
     const char *when = crash_at.busy == crash_at.kind ? "at the crash, recording" : "before the crash, the last recorded:";
@@ -2794,7 +2805,9 @@ static void build_pipeline(void *arg) {
         pi.stageCount--;
     }
     uint64_t t0 = plat_now_ns();
+    building = 1, building_ckey = k->prog->ckey, building_code[0] = k->prog->code[0], building_code[1] = k->prog->code[1];
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pp->pipe);
+    building = 0;
     uint64_t took = plat_now_ns() - t0;
     if (r != VK_SUCCESS) {
         static int n;
@@ -5315,7 +5328,9 @@ static void build_compute(void *arg) {
     static int slow_ms = -1;  // (test) LARECOMP_SLOW_CS_MS=<ms>: each compute build that much longer (dispatch_compute's wait)
     if (slow_ms < 0) slow_ms = getenv("LARECOMP_SLOW_CS_MS") ? atoi(getenv("LARECOMP_SLOW_CS_MS")) : 0;
     if (slow_ms > 0) plat_sleep_until_ns(plat_now_ns() + (uint64_t)slow_ms * 1000000);
+    building = 2, building_code[0] = cp->in_addr;
     VkResult r = vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &cp->pipe);
+    building = 0;
     atomic_fetch_add(&stat_compiles, 1);
     if (cp->in) {  // (a new one: into the record once it builds)
         pthread_mutex_lock(&cs_rec_lock);
