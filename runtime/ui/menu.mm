@@ -44,6 +44,7 @@ void achievements_popup_draw(ImVec2 disp, ImFont *font, ImFont *big, float scale
 // ------------------------------------------------------------------ state shared with the main thread
 static std::atomic<bool> g_open{false};
 static std::atomic<bool> g_text_busy{false};  // a text field / the on-screen keyboard has the keys (render thread: ui_text_busy)
+static std::atomic<bool> g_text_field{false};  // a text field is being typed into (not our on-screen keyboard): SDL text input
 static std::atomic<bool> g_want_fullscreen_apply{false};
 static std::atomic<int> g_session_fullscreen{-1};
 static bool window_fullscreen(void) {
@@ -321,11 +322,15 @@ bool menu_handle_event(const SDL_Event *e) {
 void menu_apply_window_requests(void *win) {
     SDL_Window *w = (SDL_Window *)win;
     g_pixel_density = SDL_GetWindowPixelDensity(w);
+    // Text input only while it's typed into: a text field being edited (clicked, or typing begun in it), or the game's
+    // name entry with the keyboard used last. On a Steam Deck starting it brings up Steam's on-screen keyboard, which
+    // came up with the menu itself before. A field or name entry used with the controller has our own keyboard (osk.mm).
     static bool text_input;
-    bool want_text = capturing();
+    bool want_text = (g_open.load() && g_text_field.load()) || (g_kbd.load() == 1 && !g_last_pad.load());
     if (want_text != text_input) {
         if (want_text) SDL_StartTextInput(w);
         else SDL_StopTextInput(w);
+        LOG("[input] text input %s\n", want_text ? "on (a text field is typed into)" : "off");
         text_input = want_text;
     }
     static bool first = true;
@@ -2495,5 +2500,6 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (kbd) keyboard_draw(io, scale);
     ImGui::Render();
     g_text_busy = open && ui_text_busy();
+    g_text_field = open && GImGui->PlatformImeData.WantVisible;  // (an InputText being edited this frame)
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), (VkCommandBuffer)cmd);  // inside the window image's rendering
 }
