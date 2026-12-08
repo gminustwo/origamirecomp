@@ -147,6 +147,9 @@ extern bool maxwell_gmem_window;  // (GLSL) global memory is a window onto the h
 // (GLSL compute) loads and stores look in the dispatch's device-local copies first (GMap / GFast: exec.c gfast_prepare);
 // false where the renderer makes no copies (a GPU sharing the CPU's memory): straight to the heap (set by the renderer)
 extern bool maxwell_cs_gmem_map;
+// (GLSL) branchy shaders as blocks and loops rather than a switch in a loop: only where the driver is known to take them
+// (RADV; NVIDIA's compiler crashed on one of TTYD's) - set by the renderer before anything is translated
+extern bool maxwell_flow_struct;
 extern uint32_t maxwell_smem_size;  // (GLSL compute) the program's shared memory in bytes, 0 unknown (set by the renderer)
 // (GLSL vertex, not before a geometry shader) the clip distances a shader writes (attributes 0x2c0 - 0x2dc) as
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
