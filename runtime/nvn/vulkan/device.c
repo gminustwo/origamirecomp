@@ -236,7 +236,14 @@ static void pick_device(void) {
         // (RADV names the chip: "(RADV NAVI33)", "(RADV GFX1103_R1)"; RDNA 2 is NAVI2x / VANGOGH, RDNA 4 GFX12xx)
         const char *n = g_vk.props.deviceName;
         g_vk.radv_rdna3 = dp.driverID == VK_DRIVER_ID_MESA_RADV && (strstr(n, "NAVI3") || strstr(n, "GFX11"));
+        maxwell_flow_struct = dp.driverID == VK_DRIVER_ID_MESA_RADV;
     }
+    // Branchy shaders as blocks and loops (translate.c): faster on the Steam Deck, but NVIDIA's shader compiler crashed
+    // on one of TTYDRecomp's as its start screen built it, every start; only RADV, where they were checked, gets them.
+    // (test) LARECOMP_FLOW_STRUCT=1 / 0: on / off on any driver.
+    if (getenv("LARECOMP_FLOW_STRUCT")) maxwell_flow_struct = atoi(getenv("LARECOMP_FLOW_STRUCT")) != 0;
+    LOG("[shader] branchy shaders as %s%s\n", maxwell_flow_struct ? "blocks and loops" : "a switch in a loop",
+        getenv("LARECOMP_FLOW_STRUCT") ? " (LARECOMP_FLOW_STRUCT)" : maxwell_flow_struct ? " (RADV)" : " (blocks and loops: RADV only)");
 }
 
 // The GPU in use, by its driver's name for it ("" before the device is chosen): the bug report's setup (runtime/report.c)

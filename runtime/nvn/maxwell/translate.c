@@ -33,6 +33,7 @@ static uint32_t smem_words(void) {
 }
 bool maxwell_gmem_window;
 bool maxwell_cs_gmem_map = true;
+bool maxwell_flow_struct;
 bool maxwell_clip_distances;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
@@ -3628,14 +3629,14 @@ ShaderInfo *maxwell_translate(const uint8_t *blob, size_t max_size, int stage, c
         c->flow_to = malloc(end * sizeof *c->flow_to);
         if (c->flow_to && static_flow((const uint64_t *)code, end, c->flow_to, bt, nbt)) c->flow_static = true;
     }
-    // ...and then blocks and loops, no switch (GLSL vertex, fragment and compute). (test) LARECOMP_NO_FLOW_STRUCT=1: the
-    // switch as before
+    // ...and then blocks and loops, no switch (GLSL vertex, fragment and compute), where the driver takes them
+    // (maxwell_flow_struct). (test) LARECOMP_NO_FLOW_STRUCT=1: the switch as before
     static int no_struct = -1;
     if (no_struct < 0) no_struct = getenv("LARECOMP_NO_FLOW_STRUCT") != NULL;
     size_t *lp_a = NULL, *lp_b = NULL, nlp = 0, next_lp = 0, open_lp[33];
     int nopen = 0, nloops = 0;
     bool block_open = false;
-    if (c->flow_static && c->glsl && !no_struct && (stage == STAGE_VERTEX || stage == STAGE_FRAGMENT || stage == STAGE_COMPUTE))
+    if (c->flow_static && c->glsl && !no_struct && maxwell_flow_struct && (stage == STAGE_VERTEX || stage == STAGE_FRAGMENT || stage == STAGE_COMPUTE))
         c->flow_struct = flow_loops((const uint64_t *)code, end, label, c->flow_to, bt, nbt, &lp_a, &lp_b, &nlp);
     for (size_t i = 0; i < end && !c->fail; i++) {
         if (i % 4 == 0) continue;
