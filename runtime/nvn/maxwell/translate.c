@@ -105,6 +105,8 @@ typedef struct {
     bool gs_writes_layer;
     uint32_t gs_out_topo, gs_max_verts, gs_invocations;  // from the SPH
     int gs_emits;            // (geometry) ShaderInfo.gs_emits
+    uint8_t offset_reads[64];  // (fragment) offset 2D samples per texture slot: shadow_blur_slot()
+    uint8_t offset_gathers;    // (fragment) gathers with four offsets: dither_per_pixel()
     // (GLSL) bindless handles read from an array in a constant buffer (TEX.B, the handle from LDC c[k][Ri + off] with
     // Ri = element * stride): the register's word as 1 + (cbuf << 16 | off) and the stride, the body offset just
     // before that LDC (where hix<r> = Ri / stride is put once a TEX.B uses r), and which hix<r> are declared
@@ -741,7 +743,8 @@ static const char *RSC2(Ctx *c, int slot, const char *fmt, ...) {
     // shader; the MSL renderer binds no vertex scale table)
     if (c->stage == STAGE_VERTEX && !c->glsl) { snprintf(o, 1024, "%s", inner); return o; }
     c->uses_rscale = true;
-    snprintf(o, 1024, "rsc(%s, rscale[%d])", inner, slot + 1);
+    const char *fn = c->stage == STAGE_COMPUTE && c->glsl ? "rsc_run" : "rsc";
+    snprintf(o, 1024, "%s(%s, rscale[%d])", fn, inner, slot + 1);
     return o;
 }
 
@@ -781,7 +784,12 @@ static void glsl_sample(Ctx *c, char *out, int slot, const char *const *co, cons
         if (off) snprintf(xs, sizeof xs, "(%s + float((%s).x) / float(tsize%d(%s).x))", co[0], off, slot, L);
         else snprintf(xs, sizeof xs, "%s", co[0]);
     } else if (n == 2) {
-        if (off) snprintf(xs, sizeof xs, "(vec2(%s, %s) + vec2(%s) / vec2(tsize%d(%s).xy))", co[0], co[1], off, slot, L);
+        if (off && c->stage != STAGE_GEOMETRY) {
+            c->uses_rscale = true;
+            if (c->stage == STAGE_FRAGMENT && slot < 64) c->offset_reads[slot]++;
+            snprintf(xs, sizeof xs, "(vec2(%s, %s) + vec2(%s) * texel_step(vec2(tsize%d(%s).xy), rscale[%d]))", co[0], co[1],
+                     off, slot, L, slot + 1);
+        } else if (off) snprintf(xs, sizeof xs, "(vec2(%s, %s) + vec2(%s) / vec2(tsize%d(%s).xy))", co[0], co[1], off, slot, L);
         else snprintf(xs, sizeof xs, "vec2(%s, %s)", co[0], co[1]);
     } else {
         if (off && !cube) snprintf(xs, sizeof xs, "vec3(vec2(%s, %s) + vec2(%s) / vec2(tsize%d(%s).xy), %s)", co[0], co[1], off, slot, L, co[2]);
@@ -1372,6 +1380,7 @@ static void emit_tld4(Ctx *c, uint64_t w) {
                               slot, slot, ar, ar + 1, lp, o, comps[comp]);
             }
         }
+        if (c->stage == STAGE_FRAGMENT && c->offset_gathers < 255) c->offset_gathers++;
         char big[2048];
         snprintf(big, sizeof big, "%s(%s, %s, %s, %s)", c->glsl ? "vec4" : "float4", g[0], g[1], g[2], g[3]);
         write_tex_result(c, slot, big, mask, d, RZ, false, false);
@@ -1520,8 +1529,11 @@ static void emit_sust(Ctx *c, uint64_t w) {
            coord, coord + 1, v[0], v[1], v[2], v[3], 40 + slot);
         sp(&c->body, "      if (s_.x == 1.0f && s_.y == 1.0f) imageStore(img%d, %s(g_%s), v_);\n", slot,
            lay[0] ? "ivec3" : "ivec2", lay);
-        sp(&c->body, "      else { ivec2 a_ = ivec2(floor(vec2(g_) * s_)), b_ = min(max(ivec2(floor(vec2(g_ + 1) * s_)), a_ + 1), "
-                     "imageSize(img%d).xy);\n", slot);
+        sp(&c->body, "      else { ivec2 a_ = ivec2(floor(vec2(g_) * s_)), b_ = max(ivec2(floor(vec2(g_ + 1) * s_)), a_ + 1);\n");
+        if (c->stage == STAGE_COMPUTE)  // this run's share of the block (rsc_run reads the same pixel)
+            sp(&c->body, "        ivec2 w_ = b_ - a_, i_ = ivec2(rscale[0].xy), n_ = ivec2(max(int(rscale[0].z), 1));\n"
+                         "        b_ = a_ + w_ * (i_ + 1) / n_; a_ += w_ * i_ / n_;\n");
+        sp(&c->body, "        b_ = min(b_, imageSize(img%d).xy);\n", slot);
         sp(&c->body, "        for (int y_ = a_.y; y_ < b_.y; y_++) for (int x_ = a_.x; x_ < b_.x; x_++) "
                      "imageStore(img%d, %s(ivec2(x_, y_)%s), v_); } }\n", slot, lay[0] ? "ivec3" : "ivec2", lay);
         return;
@@ -2892,6 +2904,63 @@ static void stencil_reads(Str *body, int slot) {
     *body = out;
 }
 
+// A filter taking 8 or more offsets around one point is taken to be a shadow filter
+static bool is_filtered_slot(const Ctx *c, int slot) {
+    const ShaderTexture *t = &c->info->tex[slot];
+    return slot < 64 && c->offset_reads[slot] >= 8 && t->type == TEXTYPE_2D && !t->shadow;
+}
+
+// The slot whose shadow map decides whether to blur, or -1 if the shader cannot be run more than once per pixel
+static int shadow_blur_slot(const Ctx *c) {
+    bool one_float_output = c->omap_target && c->omap_target <= 0xF && !(c->key && c->key->rt_kind[0]);
+    if (c->stage != STAGE_FRAGMENT || !one_float_output || c->omap_depth || c->info->uses_discard || c->uses_gmem_store) return -1;
+    for (int i = 0; i < c->info->ntex; i++) if (is_filtered_slot(c, i)) return i;
+    return -1;
+}
+
+// Adds shadow_shift (in game texels) to the coordinates of every sample of a slot
+static void shift_reads(Str *body, int slot) {
+    static const char *const calls[] = {"texture", "textureLod"};
+    for (int k = 0; k < 2 && body->buf; k++) {
+        char call[32];
+        int len = snprintf(call, sizeof call, "%s(t%d, ", calls[k], slot);
+        Str out = {0};
+        const char *p = body->buf;
+        for (const char *hit; (hit = strstr(p, call)); p = hit + len)
+            sp(&out, "%.*s%sshadow_shift * texel_step(vec2(tsize%d(0).xy), rscale[%d]) + ", (int)(hit - p), p, call, slot, slot + 1);
+        sp(&out, "%s", p);
+        free(body->buf);
+        *body = out;
+    }
+}
+
+// Finer shadow maps leave gaps between the game's filter points: run the shader at 4 sub-texel shifts and average
+static void emit_shadow_blur_main(Str *s, int slot) {
+    sp(s, "void main() {\n"
+          "  if (tsize%d(0).x != tsize%d(0).y || rscale[%d].x <= 1.0f) { shade(); return; }\n"
+          "  const vec2 shifts[4] = vec2[](vec2(-0.375f, 0.125f), vec2(-0.125f, -0.375f), vec2(0.125f, 0.375f), vec2(0.375f, -0.125f));\n"
+          "  vec4 sum = vec4(0.0f);\n"
+          "  for (int i = 0; i < 4; i++) { shadow_shift = shifts[i]; shade(); sum += c0; }\n"
+          "  c0 = sum * 0.25f;\n"
+          "}\n", slot, slot, slot + 1);
+}
+
+// The ambient occlusion alternates its radius in a checkerboard of game pixels, which shows as dots above 900p
+static void dither_per_pixel(Str *body) {
+    static const char parity[] = " & 0x00000001u)";
+    Str out = {0};
+    const char *p = body->buf;
+    int axis = 0;
+    for (const char *hit; axis < 2 && (hit = strstr(p, parity)); p = hit + strlen(parity), axis++) {
+        const char *reg = hit;
+        while (reg > p && reg[-1] != '(') reg--;
+        sp(&out, "%.*suint(gl_FragCoord.%c)%s", (int)(reg - p), p, "xy"[axis], parity);
+    }
+    sp(&out, "%s", p);
+    free(body->buf);
+    *body = out;
+}
+
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
 static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     ShaderInfo *info = c->info;
@@ -2900,7 +2969,10 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     Str body = {0};
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
     for (int i = 0; i < info->ntex; i++) if (tex_stencil(c, i)) stencil_reads(&body, i);
-    if (info->uses_gmem && (info->cbuf_mask & (1u << GMEM_BUFFER_INDEX))) fail(c, "cbuf %d clashes with gmem", GMEM_BUFFER_INDEX);
+    if (c->offset_gathers >= 4 && body.buf) dither_per_pixel(&body);
+    int blur_slot = shadow_blur_slot(c);
+    for (int i = 0; blur_slot >= 0 && i < info->ntex; i++) if (is_filtered_slot(c, i)) shift_reads(&body, i);
+    if (info->uses_gmem &&(info->cbuf_mask & (1u << GMEM_BUFFER_INDEX))) fail(c, "cbuf %d clashes with gmem", GMEM_BUFFER_INDEX);
     if (info->cbuf_mask >> 18) fail(c, "cbuf index out of range");
     for (int i = 0; i < info->ntex; i++)
         if (info->tex[i].shadow && info->tex[i].type == TEXTYPE_3D) fail(c, "3d shadow texture");
@@ -2960,6 +3032,13 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[%d]; };\n", set,
            key && (key->x_mode & 1) ? 66 : 65);  // ([65]: mirror mode's render target width)
         info->uses_rscale = true;
+        // square scaled textures are shadow maps: their filter offsets stay in game texels, or the soft edge narrows
+        sp(&s, "vec2 texel_step(vec2 size, vec4 s) { return (size.x == size.y ? s.xy : vec2(1.0f)) / size; }\n");
+        if (blur_slot >= 0) sp(&s, "vec2 shadow_shift = vec2(0.0f);\n");
+        if (stage == STAGE_COMPUTE)  // rscale[0]: run x, run y, runs per side (exec.c dispatch_compute)
+            sp(&s, "uvec2 rsc_run(uvec2 c, vec4 s) { if (rscale[0].z <= 1.0f || (s.x == 1.0f && s.y == 1.0f)) return rsc(c, s);\n"
+                   "    uvec2 a = uvec2(floor(vec2(c) * s.xy)), b = max(uvec2(floor(vec2(c + 1u) * s.xy)), a + 1u);\n"
+                   "    return min(a + (b - a) * uvec2(rscale[0].xy) / uint(rscale[0].z), b - 1u); }\n");
     }
     for (int i = 0; i < info->nimg; i++) {
         static const char *const names[] = {[TEXTYPE_1D] = "image1D", [TEXTYPE_1D_ARRAY] = "image1DArray", [TEXTYPE_2D] = "image2D",
@@ -3076,7 +3155,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;\n");
         if (c->uses_shared) sp(&s, "shared uint smem[%u];\n", smem_words());
     }
-    sp(&s, "void %s() {\n", !lib ? "main" : stage == STAGE_GEOMETRY ? "gs_main" : "vs_main");
+    sp(&s, "void %s() {\n", blur_slot >= 0 ? "shade" : !lib ? "main" : stage == STAGE_GEOMETRY ? "gs_main" : "vs_main");
     if (stage == STAGE_VERTEX) {
         sp(&s, "  gl_Position = vec4(0, 0, 0, 1);\n");
         for (int i = 0; i < 32; i++)
@@ -3148,6 +3227,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         }
     }
     sp(&s, "}\n");
+    if (blur_slot >= 0) emit_shadow_blur_main(&s, blur_slot);
     info->msl = s.buf;
     info->attr_mask = c->in_attr_mask;
     info->out_mask = stage == STAGE_FRAGMENT ? c->omap_target : c->out_attr_mask;

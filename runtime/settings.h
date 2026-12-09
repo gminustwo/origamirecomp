@@ -20,7 +20,7 @@ enum { RES_MATCH = 0, /* 1..8: LAS's 1x..8x, now RES_FIXED */ RES_DYNAMIC = 9, R
        RES_FIXED = 13 /* g_settings.res_lines lines */ };
 // (11 was 67% of the display: "67%" in the settings file now loads as RES_Q75)
 // The fixed render heights the Video tab offers (lines; 900 = the Switch's docked image) and their names
-enum { N_RES_LINES = 5 };
+enum { N_RES_LINES = 6 };
 extern const int g_res_lines[N_RES_LINES];
 extern const char *const g_res_names[N_RES_LINES];
 // (1: LAS Recomp's MetalFX.) AMD FSR 3 / FSR 4 (runtime/nvn/fsr.h): temporal, where AMD's runtime runs them (else FSR 4

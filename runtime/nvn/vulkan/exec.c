@@ -4310,7 +4310,7 @@ static void gmem_grow(void) {
 // (binding GMAP_BUFFER_INDEX) tells the shader (translate.c, GLSL compute) where each range sits, loads and stores
 // inside them use that copy, and a shader that stores gets the ranges copied back to the heap right after it (the
 // game alternates its buffer sets per frame: the CPU isn't writing them meanwhile). Accesses outside the table use
-// the heap as before. LARECOMP_VK_GMEM_FAST=0: no copy (empty table: everything goes to the heap, the old behaviour).
+// the heap as before. Off unless LARECOMP_VK_GMEM_FAST=1 (without it: everything goes to the heap).
 #define GFAST_SIZE (32ull << 20)
 static VkBuffer gfast_buf;
 static VmaAllocation gfast_mem;
@@ -4330,20 +4330,16 @@ static VkDescriptorBufferInfo gfast_info(void) {
     return (VkDescriptorBufferInfo){gfast_buf, 0, GFAST_SIZE};
 }
 
-// Not on a GPU that shares the CPU's memory (VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: the Steam Deck's): the heap is
-// already as near to it as a copy would be, and the copies in and back were all cost - Overlook Tower 2F in handheld
-// mode on the Deck, uncapped: 71.0 fps with them, 81.0 without (2026-12-05; TTYD's port: its lighting 1.8 -> 1.0 ms).
-// Without the copies the compute shaders are translated without the table too (translate.c maxwell_cs_gmem_map): its
-// lookup and selects on every heap access were all cost - on the Deck, part of the tiled lighting dispatch's time.
+// Off: the copies cost this game's lighting far more than they save (RTX 3070 Laptop, castle gate: 19 -> 8 ms a frame)
 static bool gfast_on(void) {
     static _Atomic int on = -1;  // (asked by the translating threads too; the device is made before them)
     int v = atomic_load(&on);
     if (v < 0) {
         const char *e = getenv("LARECOMP_VK_GMEM_FAST");
-        v = e ? atoi(e) != 0 : g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        v = e && atoi(e) != 0;
         if (atomic_exchange(&on, v) < 0)
             LOG("[vk] compute storage buffers %s\n", v ? "copied to device memory around each dispatch (gfast)"
-                                                       : "read in place (a GPU sharing the CPU's memory: no copies)");
+                                                       : "read in place (no copies)");
     }
     return v;
 }
@@ -5424,6 +5420,19 @@ static CsProg *compute_program(NvnProgram *np) {
 enum { WAIT_DRAW, WAIT_COMPUTE };  // (wait_built's budgets)
 static bool wait_built(_Atomic int *state, void *job, int kind);
 
+// Runs per side so each real pixel of a scaled image is computed, not copied. (test) LARECOMP_LIGHT_900P=1 = one run
+static uint32_t compute_runs_per_side(ShaderInfo *si) {
+    static int one = -1;
+    if (one < 0) one = getenv("LARECOMP_LIGHT_900P") != NULL;
+    float scale = 1;
+    for (int i = 0; i < si->nimg && !one; i++) {
+        if (si->img[i].type != TEXTYPE_2D && si->img[i].type != TEXTYPE_2D_ARRAY) continue;
+        float sc[2];
+        if (image_view(5, &si->img[i], sc)) scale = fmaxf(scale, fmaxf(sc[0], sc[1]));
+    }
+    return (uint32_t)fminf(ceilf(scale - 0.01f), 3);  // (capped: 9 runs of the lighting is already costly)
+}
+
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (!st.program || !gx || !gy || !gz) return;  // (the images it stores to: their snapshots stale in image_view)
     CsProg *cp = compute_program(st.program);
@@ -5486,14 +5495,20 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         LOG("\n");
     }
     if (cp->si->uses_gmem_map) gfast_prepare(cb), gp_mark(cb, "  (the dispatch itself: the row above is its storage buffers' copy)");
-    VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, gx, gy, gz, NULL);
+    uint32_t runs = compute_runs_per_side(cp->si);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
-    crash_at.kind = crash_at.busy = 2;
+    crash_at.kind = 2;
     crash_at.cs = st.program->stages[5].code_addr, crash_at.gx = gx, crash_at.gy = gy, crash_at.gz = gz;
     crash_at.gmem = cp->si->uses_gmem_map;
-    vkCmdDispatch(cb, gx, gy, gz);
-    crash_at.busy = 0;
+    for (uint32_t run = 0; run < runs * runs; run++) {
+        float row0[4] = {(float)(run % runs), (float)(run / runs), (float)runs, 0};
+        if (run) vk_full_barrier(cb);
+        VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, row0, gx, gy, gz, NULL);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
+        crash_at.busy = 2;
+        vkCmdDispatch(cb, gx, gy, gz);
+        crash_at.busy = 0;
+    }
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
     if (cp->si->uses_gmem_store) vc_mark_sbufs(5);
     stat_dispatches++;
@@ -6252,6 +6267,24 @@ static uint32_t vertex_limit(const PipeKey *k, uint32_t mode, uint32_t first, ui
 }
 
 static void draw_(CmdRec *r, bool indexed);
+typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
+static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
+
+// The game's 3D stretch to 1080p also sharpens, which breaks up edges once there's nothing to stretch (textures.c
+// stretch_3d_factor): then its picture is copied. true: done, the draw isn't needed.
+static bool copy_instead_of_stretch(const Prog *pr, uint64_t fs_hash) {
+    if (fs_hash != 0x1f9afdd4f403bfebull || pr->fi->ntex != 1 || st.rt.ncolor != 1) return false;
+    NvnTexture *from = shader_texture_object(1, &pr->fi->tex[0]), *to = st.rt.color[0];
+    if (!from || !to) return false;
+    float from_sx, from_sy, to_sx, to_sy;
+    renderer_texture_scale(from, &from_sx, &from_sy);
+    renderer_texture_scale(to, &to_sx, &to_sy);
+    if (lroundf(from->width * from_sx) != lroundf(to->width * to_sx) ||
+        lroundf(from->height * from_sy) != lroundf(to->height * to_sy)) return false;
+    TexRefRec src = {.tex = (uintptr_t)from}, dst = {.tex = (uintptr_t)to};
+    copy_texture(&src, &dst, 0);
+    return true;
+}
 static void draw(CmdRec *r, bool indexed) {
     PROF_T0();
     draw_(r, indexed);
@@ -6333,6 +6366,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (g_debug_frame && getenv("LARECOMP_LOG_FSHASH")) LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
         g_cur_fs_hash = last_hash, g_cur_fs_addr = fs;
     }
+    if (copy_instead_of_stretch(pr, g_cur_fs_hash)) return;
     if (g_debug_frame) debug_draw(pr, r, indexed);
     else {  // (debug) LARECOMP_LOG_RT=<w>x<h>: every draw into a target that size, every frame (the water simulation's)
         static int lw = -1, lh;
@@ -7242,7 +7276,6 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
 }
 
 // ================================================================== texture copies
-typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
 
 static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatInfo **fi, int32_t rg[6], int *level,
                              uint64_t *row, uint64_t *img) {

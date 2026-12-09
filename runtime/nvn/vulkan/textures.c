@@ -194,10 +194,19 @@ uint64_t renderer_present_count(void);
 // of the game's size at a time. Scaled, each step skipped texels, so a small bright light's glow broke into a grid
 // of copies (a player's report, 2026-11-13: the frigate's strings of lights at 2160p); at the game's size they're
 // what the Switch draws. (test) LARECOMP_SCALE_SMALL=1: scaled as before.
+// Finer shadow maps make a moving shadow's jumps smaller; 0 = not a shadow map. (test) LARECOMP_SHADOW_SCALE=1 = off
+static float shadow_map_factor(const NvnTexture *t) {
+    static float factor = 0;
+    if (!factor) factor = getenv("LARECOMP_SHADOW_SCALE") ? fmaxf((float)atof(getenv("LARECOMP_SHADOW_SCALE")), 1) : 4;
+    bool shadow_size = t->width == 2048 || t->width == 1536 || t->width == 1024;
+    return t->target == 1 && t->format == 0x34 && (t->flags & 8) && t->width == t->height && shadow_size ? factor : 0;
+}
+
 static bool tex_scalable(const NvnTexture *t) {
     static int no_scale = -1;
     if (no_scale < 0) no_scale = getenv("LARECOMP_NO_SCALE") != NULL;
     if (no_scale) return false;
+    if (shadow_map_factor(t)) return true;
     if (t->target != 1 || t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     static int small = -1;
     if (small < 0) small = getenv("LARECOMP_SCALE_SMALL") != NULL;
@@ -212,6 +221,23 @@ bool renderer_texture_first_write(NvnTexture *t) {
     if (!b || !b->presented || (b->sx == b->sy) || b->touched_frame == total_frames + 1) return false;
     b->touched_frame = total_frames + 1;
     return true;
+}
+
+// Stretching the game's smaller 3D targets to its screen breaks up thin lines. (test) LARECOMP_3D_900P=1 = off
+static float stretch_3d_factor(const NvnTexture *t) {
+    static int keep = -1;
+    if (keep < 0) keep = getenv("LARECOMP_3D_900P") != NULL;
+    if (keep) return 1;
+    if (t->width == 1600 && t->height == 900) return 1920.0f / 1600;
+    if (t->width == 1536 && t->height == 864) return 1920.0f / 1536;
+    return 1;
+}
+
+// A scalable texture's size over the game's
+static void target_scale(const NvnTexture *t, float *sx, float *sy) {
+    float shadow = shadow_map_factor(t), stretch = stretch_3d_factor(t);
+    *sx = shadow ? shadow : g_rs_x * stretch;
+    *sy = shadow ? shadow : g_rs_y * stretch;
 }
 
 static uint32_t g_level_gen = 1;
@@ -322,8 +348,8 @@ static VkResult create_sampled_image(const VkImageCreateInfo *ci, const VmaAlloc
 
 static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     VkFmt mf = fmt_of(t->format);
-    b->sx = b->scalable ? g_rs_x : 1;
-    b->sy = b->scalable ? g_rs_y : 1;
+    b->sx = b->sy = 1;
+    if (b->scalable) target_scale(t, &b->sx, &b->sy);
     uint32_t tw = t->width ? t->width : 1, th = t->height ? t->height : 1;
     if (b->scalable) {
         tw = (uint32_t)lroundf(tw * b->sx); th = (uint32_t)lroundf(th * b->sy);
@@ -529,7 +555,9 @@ static TexBackend *tex_backend_for(NvnTexture *t, bool gpu_write) {
     TexBackend *b = t->backend;
     if (b) {
         // output resolution changed, or HDR output turned on or off: reallocate
-        if (b->scalable && (b->sx != g_rs_x || b->sy != g_rs_y || b->hdr != hdr_target(t, b))) {
+        float sx, sy;
+        target_scale(t, &sx, &sy);
+        if (b->scalable && (b->sx != sx || b->sy != sy || b->hdr != hdr_target(t, b))) {
             if (b->hdr != hdr_target(t, b))
                 LOG("[hdr] frame %llu: %p %ux%u f%#x made %s\n", (unsigned long long)renderer_present_count(), (void *)t,
                     t->width, t->height, t->format, b->hdr ? "RGBA8 again" : "RGBA16F");
