@@ -117,6 +117,8 @@ extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go
 // on GitHub Issues (Settings: Report a bug)
 #define DISCORD_INVITE "https://discord.gg/RKHtppyDE9"  // (empty: the start screen shows no DISCORD)
+// Where players can support the project (the README's Buy Me a Coffee badge): the start screen's BUY ME A COFFEE
+#define SUPPORT_URL "https://buymeacoffee.com/rengar"
 
 // "Alpha 1" / "Beta 2" / "Version 1.0.0"
 static std::string tag_label(const std::string &t) {
@@ -2019,19 +2021,19 @@ extern "C" void launcher_run(const char *root) {
                 // (waiting for the shaders or an update: the panel in front has the input; the curtains closing on
                 // PLAY: nothing more to choose)
                 ImGui::BeginDisabled(wait_shaders || updating || closing);
-                {  // the four items close together, the block anchored where QUIT always was (the gap to the status
-                   // line stays; a fifth - UPDATE with SET UP GAME FILES - above them)
+                {  // the items close together, the block anchored where QUIT always was (the gap to the status line
+                   // stays). Above QUIT: PLAY, SETTINGS, DISCORD, BUY ME A COFFEE, and UPDATE / SET UP GAME FILES when
+                   // they're shown - closer together then, rather than the block up into the title
                     ImGui::PushFont(g_font_menu);
                     float h = ImGui::CalcTextSize("A").y, sp = ImGui::GetStyle().ItemSpacing.y;
                     ImGui::PopFont();
                     auto pitch = [&](float gap) { return h + 6 + gap * h + (gap >= 0 ? 2 : 1) * sp; };
-                    g_menu_gap = -0.18f;
-                    // (above QUIT: PLAY, SETTINGS, DISCORD, and UPDATE / SET UP GAME FILES when they're shown; with
-                    // both, QUIT goes a step lower rather than the block up into the title)
                     bool upd_item = upd_s == UPD_AVAILABLE || (upd_s == UPD_FAILED && upd.tag[0]);
-                    int above = 3 + upd_item + (!status.empty() || busy);
-                    if (above > 4) above = 4;
-                    ImGui::SetCursorPosY(285 * s + 3 * pitch(0.35f) - above * pitch(g_menu_gap));
+                    int above = 4 + upd_item + (!status.empty() || busy);
+                    // (the room: four items under the title logo, half an item more under the shorter text title)
+                    float room = (g_art[ART_LOGO].id ? 4 : 4.5f) * pitch(-0.18f), step = fminf(pitch(-0.18f), room / above);
+                    g_menu_gap = (step - h - 6 - sp) / h;  // (pitch() solved for the gap)
+                    ImGui::SetCursorPosY(285 * s + 3 * pitch(0.35f) - above * step);
                 }
                 bool hov = false;
                 ImGui::SetCursorPosX(x0);
@@ -2074,6 +2076,11 @@ extern "C" void launcher_run(const char *root) {
                 if (*DISCORD_INVITE && menu_item("DISCORD", true)) {  // (the project's server, as the README links it: chat and news)
                     fprintf(stderr, "[launcher] opening the Discord invite\n");
                     SDL_OpenURL(DISCORD_INVITE);
+                }
+                ImGui::SetCursorPosX(x0);
+                if (menu_item("BUY ME A COFFEE", true)) {  // (supporting the project, as the README's badge links it)
+                    fprintf(stderr, "[launcher] opening Buy Me a Coffee\n");
+                    SDL_OpenURL(SUPPORT_URL);
                 }
                 ImGui::SetCursorPosX(x0);
                 if (menu_item("QUIT", true)) exit(0);
