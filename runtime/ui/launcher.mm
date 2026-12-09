@@ -609,11 +609,83 @@ extern "C" int prime_prepare(const char *source) {
 }
 
 // ------------------------------------------------------------------ folder dialog (SDL calls back on any thread)
-static void SDLCALL picked(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+// files NULL: the dialog didn't open (SDL_GetError says why). On Linux SDL's dialog is the desktop's file chooser portal
+// (xdg-desktop-portal and a backend for the desktop) or else zenity: a desktop with neither got nothing at all, not
+// even a log line (issue #4). It's logged and said under the rows now, with the other ways in: typing the path, or
+// dropping the folder / package on the window (use_typed_source).
+static const char k_pick_failed[] = "The file picker didn't open";
+static void picker_failed(void) {
+    const char *why = SDL_GetError();
+    std::string w = why && *why ? why : "no reason given";
+    fprintf(stderr, "[launcher] the file picker didn't open: %s\n", w.c_str());
+#if defined(__linux__) && !defined(__ANDROID__)
+    set_job(k_pick_failed, true, "Type the path in \"Or type its path\" instead, or drag the folder or package onto this "
+            "window. The picker is your desktop's file chooser (xdg-desktop-portal with a backend for your desktop, "
+            "such as xdg-desktop-portal-gtk or -kde) or else zenity: installing one brings it back. (" + w + ")");
+#else
+    set_job(k_pick_failed, true, "Type the path in \"Or type its path\" instead, or drag the folder or package onto this "
+            "window. (" + w + ")");
+#endif
+}
+static void picked_source(const std::string &path, const char *how) {
+    fprintf(stderr, "[launcher] game files %s: %s\n", how, path.c_str());
     pthread_mutex_lock(&g_lock);
-    g_src = files[0];
+    g_src = path;
+    if (g_job == k_pick_failed || g_job_failed) g_job.clear(), g_job_hint.clear(), g_job_failed = false;  // (a new choice)
     pthread_mutex_unlock(&g_lock);
+}
+static void SDLCALL picked(void *, const char *const *files, int) {
+    if (!files) { picker_failed(); return; }
+    if (!files[0]) { fprintf(stderr, "[launcher] the file picker closed with nothing chosen\n"); return; }
+    picked_source(files[0], "chosen in the file picker");
+}
+
+// A path typed in (the "Or type its path" row) or dropped on the window: the game files folder or a .nup package.
+// Spaces and quotes around it, a file:// in front (with %20 and the like) and a leading ~ are taken off. False, with
+// the reason under the rows, when nothing usable is there.
+static void trim_spaces(std::string &p) {
+    while (!p.empty() && isspace((unsigned char)p.back())) p.pop_back();
+    size_t a = 0;
+    while (a < p.size() && isspace((unsigned char)p[a])) a++;
+    p.erase(0, a);
+}
+static bool use_typed_source(std::string p, const char *how) {
+    trim_spaces(p);
+    if (p.size() >= 2 && (p[0] == '"' || p[0] == '\'') && p.back() == p[0]) p = p.substr(1, p.size() - 2);
+    if (p.rfind("file://", 0) == 0) {
+        std::string d;
+        for (size_t i = 7; i < p.size(); i++) {
+            if (p[i] == '%' && i + 2 < p.size() && isxdigit((unsigned char)p[i + 1]) && isxdigit((unsigned char)p[i + 2]))
+                d += (char)strtol(p.substr(i + 1, 2).c_str(), NULL, 16), i += 2;
+            else d += p[i];
+        }
+        p = d;
+#ifdef _WIN32
+        if (p.size() > 3 && p[0] == '/' && isalpha((unsigned char)p[1]) && p[2] == ':') p.erase(0, 1);  // (file:///D:/...)
+#endif
+        trim_spaces(p);
+    }
+    if (!p.empty() && p[0] == '~' && (p.size() == 1 || p[1] == '/' || p[1] == '\\')) {
+        const char *home = getenv("HOME");
+#ifdef _WIN32
+        if (!home || !*home) home = getenv("USERPROFILE");
+#endif
+        if (home && *home) p = home + p.substr(1);
+    }
+    while (p.size() > 1 && (p.back() == '/' || p.back() == '\\') && !(p.size() == 3 && p[1] == ':')) p.pop_back();
+    if (p.empty()) return false;
+    pthread_mutex_lock(&g_lock);
+    bool busy = g_busy;
+    pthread_mutex_unlock(&g_lock);
+    if (busy) return false;
+    if (!is_dir(p) && !(file_exists(p) && nup_is_package(p.c_str()))) {
+        bool there = file_exists(p);
+        fprintf(stderr, "[launcher] game files %s: %s - %s\n", how, p.c_str(), there ? "not a folder or a .nup package" : "nothing there");
+        set_job(there ? "That's not a folder or a .nup package" : "Nothing is at that path", true, p);
+        return false;
+    }
+    picked_source(p, how);
+    return true;
 }
 
 // ------------------------------------------------------------------ background: the game's storybook
@@ -1209,7 +1281,12 @@ static bool g_files_deleted;  // set here: the start screen goes back to setting
 // one imported, as if Import was chosen.
 static std::string g_save_pick;  // (the folder dialog's pick: SDL calls back on any thread - under g_lock)
 static void SDLCALL picked_save_folder(void *, const char *const *files, int) {
-    if (!files || !files[0]) return;
+    if (!files) {  // (didn't open: the log says why - issue #4)
+        const char *why = SDL_GetError();
+        fprintf(stderr, "[launcher] the save folder picker didn't open: %s\n", why && *why ? why : "no reason given");
+        return;
+    }
+    if (!files[0]) return;
     pthread_mutex_lock(&g_lock);
     g_save_pick = files[0];
     pthread_mutex_unlock(&g_lock);
@@ -1746,6 +1823,16 @@ extern "C" void launcher_run(const char *root) {
                 continue;
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
             if (e.type == SDL_EVENT_QUIT) exit(0);
+            // a folder or .nup package dropped on the window while the game files aren't set up: chosen as if picked
+            // (issue #4), the Game Files window opened to set them up
+            if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+                if (status.empty()) fprintf(stderr, "[launcher] dropped on the window (the game files are set up): %s\n", e.drop.data);
+                else if (use_typed_source(e.drop.data, "dropped on the window") && page != SETUP) {
+                    bind_capture_cancel();
+                    settings_save();
+                    page = SETUP;
+                }
+            }
         }
         // extraction finished: re-check, load the background
         ls_step("updating the window and the game files' state");
@@ -1824,6 +1911,14 @@ extern "C" void launcher_run(const char *root) {
                         else io.AddKeyEvent(tk[i].k, true), held = tk[i].k;
                     }
                 if (ntk > 0) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+                // (test) LARECOMP_LAUNCHER_DROP=<frame>:<path>: that path dropped on the window at that frame
+                static const char *drop = getenv("LARECOMP_LAUNCHER_DROP");
+                if (drop && atol(drop) == tframe && strchr(drop, ':')) {
+                    static std::string dropped = strchr(drop, ':') + 1;
+                    SDL_Event ev = {};
+                    ev.type = SDL_EVENT_DROP_FILE, ev.drop.windowID = SDL_GetWindowID(win), ev.drop.data = dropped.c_str();
+                    SDL_PushEvent(&ev);
+                }
             }
             ImGui::NewFrame();
 
@@ -2079,19 +2174,36 @@ extern "C" void launcher_run(const char *root) {
                     if (focus_first > 0 && focus_first--) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
                 };
                 opt_begin("##files", sc);
+                static std::string src_before;  // (a new choice: the explanation shows it, "Chosen: ...")
+                if (src != src_before) src_before = src, opt_desc_refresh();
                 if (!ready) {
                     opt_section("Your copy of the game");
                     if (busy) opt_disable_next();
                     std::string folder_v = src_pkg ? "Choose..." : src_v, pkg_v = src_pkg ? src_v : "Choose...";
-                    if (opt_action("Game files folder", folder_v.c_str(), src_d.c_str(), true))
+                    if (opt_action("Game files folder", folder_v.c_str(), src_d.c_str(), true)) {
+                        fprintf(stderr, "[launcher] the folder picker asked for\n");
                         SDL_ShowOpenFolderDialog(picked, NULL, win, NULL, false);
+                    }
                     check_left_of_value(folder_v);
                     first_row();
                     if (busy) opt_disable_next();
                     static const SDL_DialogFileFilter nup_filter[] = {{"Switch game package (.nup)", "nup"}};
-                    if (opt_action("Game package (.nup)", pkg_v.c_str(), pkg_d.c_str(), true))
+                    if (opt_action("Game package (.nup)", pkg_v.c_str(), pkg_d.c_str(), true)) {
+                        fprintf(stderr, "[launcher] the .nup file picker asked for\n");
                         SDL_ShowOpenFileDialog(picked, NULL, win, nup_filter, 1, NULL, false);
+                    }
                     check_left_of_value(pkg_v);
+                    // the path typed in instead (issue #4: a desktop where no picker opens; a Steam Deck in Game Mode,
+                    // with the on-screen keyboard), cleared once it's taken
+                    static char typed[1024];
+                    std::string typed_d = "Or type the path of the game files folder (the one with exefs and romfs) or of "
+                                          "the .nup package, then Enter. Dragging the folder or package onto this window "
+                                          "works too.";
+                    if (!src.empty()) typed_d += "\n\nChosen: " + src;
+                    if (busy) opt_disable_next();
+                    if (opt_text("Or type its path", typed, sizeof typed, "Type...", typed_d.c_str()) &&
+                        use_typed_source(typed, "typed in"))
+                        typed[0] = 0;
                     opt_section("Set up");
                     if (busy || (src.empty() && g_earlier.empty() &&
                                  (!check_copied_files(g_root).empty() || status == FILES_INCOMPLETE)))

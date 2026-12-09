@@ -72,8 +72,8 @@ reports and feature requests go on [Issues](https://github.com/gminustwo/origami
    [Releases](https://github.com/gminustwo/origamirecomp/releases) and extract it somewhere you can write to (e.g.
    Documents or a games folder - not Program Files).
 2. Run `origamirecomp.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
-   `romfs` (or your `.nup` package), then **Set up**. It recompiles the game on your PC. This happens once and takes
-   several minutes.
+   `romfs` (or your `.nup` package), then **Set up**. You can also type its path, or drag the folder or package onto
+   the window. It recompiles the game on your PC. This happens once and takes several minutes.
 3. Press **Play**.
 
 Everything OrigamiRecomp writes - your saves, settings and logs (in `user`), the game files it set up - stays in its
@@ -103,7 +103,9 @@ Everything it writes goes to `~/Library/Application Support/io.github.origamirec
    to My Library) to start it from Game Mode.
 
 Everything it writes goes to `~/.local/share/origamirecomp`. If the AppImage won't start with a FUSE error, install
-your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
+your distribution's `fuse3` package. If choosing the folder opens nothing, your desktop has no file chooser
+OrigamiRecomp can use (it needs `xdg-desktop-portal` with a backend for your desktop, or `zenity`): type the folder's
+path in **Or type its path** instead, or drag the folder onto the window. More in [docs/linux.md](docs/linux.md).
 
 ### Updating
 
