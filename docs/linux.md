@@ -31,8 +31,9 @@ CPU). Set it up once in Desktop Mode; play it from Game Mode afterwards:
 
 To keep those 8 GB on the SD card instead, move `~/.local/share/origamirecomp` there before the setup and leave a
 link in its place (`ln -s /run/media/deck/<card name>/origamirecomp ~/.local/share/origamirecomp`). The folder picker is a
-desktop file dialog, which is why the setup is done in Desktop Mode. The log is
-`~/.local/share/origamirecomp/origamirecomp.log`: attach it to bug reports.
+desktop file dialog, which is why the setup is done in Desktop Mode. Each start writes a log in
+`~/.local/share/origamirecomp/user/logs`, named by its date and time (the newest 10 are kept): attach the one from the
+session with the problem to bug reports.
 
 ### Performance on the Deck
 On its first start on a Deck (no `origamirecomp.ini` yet) OrigamiRecomp picks its **steady 30 fps** preset: 30 fps at
@@ -73,9 +74,10 @@ with AVX2, 2013 or newer, the game code is built to run faster).
 The start screen asks for the folder with your own game files and sets them up.
 
 Everything the app writes lives in `~/.local/share/origamirecomp` (`$XDG_DATA_HOME/origamirecomp`): game files (`extracted/`),
-saves, settings (`origamirecomp.ini`), shader caches, imported fonts. Started without a terminal the log is
-`~/.local/share/origamirecomp/origamirecomp.log` (from a terminal it prints there instead; the run before is
-`origamirecomp.previous.log`). `LARECOMP_DATA_ROOT=<dir>` uses another folder.
+saves (`user/save`), settings (`user/origamirecomp.ini`), shader caches, imported fonts. Each start writes a session log
+in `user/logs` there, named by its date and time (the newest 10 are kept; from a terminal it prints there too).
+Started from a folder that has `extracted/` in it, that folder is used instead, logs included.
+`LARECOMP_DATA_ROOT=<dir>` uses another folder.
 
 Controllers work as on the other systems (SDL3's gamepad support, bundled): Xbox, PlayStation (DualShock 4,
 DualSense), Switch Pro / Joy-Con, 8BitDo and other pads through the kernel's drivers, plugged in or paired while the
@@ -156,7 +158,7 @@ The aarch64 AppImage is experimental: built on x86-64, only its start screen has
    `deviceName`, `driverName` and `driverInfo`.
 3. **What happened**: start screen? extraction? in game? where it stopped, any visual problems (screenshots help).
    With a controller: its model, and whether it works (the log names it: `[input] gamepad: ...`).
-4. **The log**: `~/.local/share/origamirecomp/origamirecomp.log` (or the terminal output when started from a terminal).
+4. **The log**: the newest file in `~/.local/share/origamirecomp/user/logs` (from the session where it happened).
    A crash writes `*** signal ...` and a backtrace there; attach the whole file.
 5. **A crash backtrace with gdb** when the log's isn't enough:
 
