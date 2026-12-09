@@ -801,6 +801,20 @@ static void tab_advanced(void) {
                        "Game's own: the Switch's filtering.", false))
             g_settings.aniso = levels[ai];
     }
+    {   // the game's ASTC textures kept as BC7 (runtime/nvn/vulkan/textures.c astc_as_bc7)
+        static const char *ct[3] = {"Auto", "On", "Off"};
+        static const int ct_v[3] = {COMPACT_TEX_AUTO, COMPACT_TEX_ON, COMPACT_TEX_OFF};
+        int ci = 0;
+        for (int i = 0; i < 3; i++) if (ct_v[i] == g_settings.compact_textures) ci = i;
+        if (opt_choice("Compact textures", &ci, ct, 3, 0,
+                       "The game's textures are stored in a format (ASTC) most PC graphics cards can't read, so "
+                       "OrigamiRecomp unpacks them - to 16 times their size. On: they're packed again into one your card "
+                       "reads (BC7), a quarter of the memory, for a very small loss of detail in a few of them. Auto: on "
+                       "for integrated graphics such as the Steam Deck's, whose memory is shared with the rest of the "
+                       "system (on the Deck, Toad Town's textures take about 0.8 GB instead of 2.9 GB); off on graphics "
+                       "cards with their own memory.\n\nFor textures loaded from then on: restart for all of them.", false))
+            g_settings.compact_textures = ct_v[ci];
+    }
     opt_section("GPU");
     opt_toggle("Force maximum GPU clocks", &g_settings.gpu_max_clocks, false,
                "Keeps your graphics card at its top clocks (Eden's Force maximum clocks). A card lowers its clocks "

@@ -326,6 +326,8 @@ void settings_load(void) {
             if (!strcmp(val, "dlss")) g_settings.dlss = true;
         }
         else if (!strcmp(key, "dlss")) g_settings.dlss = atoi(val) != 0;
+        else if (!strcmp(key, "compact_textures"))
+            g_settings.compact_textures = !strcmp(val, "on") ? COMPACT_TEX_ON : !strcmp(val, "off") ? COMPACT_TEX_OFF : COMPACT_TEX_AUTO;
         else if (!strcmp(key, "renderer"))
             g_settings.renderer = !strcmp(val, "vulkan") ? RENDERER_VULKAN : !strcmp(val, "opengl") ? RENDERER_OPENGL : RENDERER_AUTO;
         else if (!strcmp(key, "aniso")) { int a = atoi(val); g_settings.aniso = a >= 16 ? 16 : a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 0; }
@@ -485,6 +487,8 @@ static void write_settings(void *o) {
         put(o, "upscaler = %s\nfsr_sharpness = %d\n", u >= 0 && u <= UPSCALE_AREA ? up[u] : "fsr1", g_settings.fsr_sharpness);
     }
     put(o, "dlss = %d\n", g_settings.dlss);
+    put(o, "compact_textures = %s\n", g_settings.compact_textures == COMPACT_TEX_ON ? "on"
+                                      : g_settings.compact_textures == COMPACT_TEX_OFF ? "off" : "auto");
     put(o, "renderer = %s\n", g_settings.renderer == RENDERER_VULKAN ? "vulkan" : g_settings.renderer == RENDERER_OPENGL ? "opengl" : "auto");
     put(o, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : g_settings.antialias == AA_FXAA ? "fxaa" : "off");
     put(o, "aniso = %d\n", g_settings.aniso);

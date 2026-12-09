@@ -321,8 +321,38 @@ static VkResult create_sampled_image(const VkImageCreateInfo *ci, const VmaAlloc
 }
 
 // The textures' memory by kind, for the [perf] line (exec.c vk_memory_text): 0 the game's textures in their own
-// formats, 1 ASTC ones decoded to RGBA8 (a GPU without ASTC: 4 to 16 times their size), 2 render targets
-_Atomic uint64_t vk_tex_bytes[3];
+// formats, 1 ASTC ones decoded to RGBA8 (a GPU without ASTC: 4 to 16 times their size), 2 render targets, 3 ASTC ones
+// kept as BC7
+_Atomic uint64_t vk_tex_bytes[4];
+
+// ASTC textures kept as BC7 (astc_gpu.c: decoded, then encoded again on the GPU) - a quarter of RGBA8's memory. The
+// game's textures are ASTC 8x8 (2 bits a texel), 16 times that as RGBA8: 2.8 GB of Toad Town's 2.9 GB of textures, on
+// a Steam Deck whose GPU has 8 GB of system memory for everything (issue #3). Advanced > Compact textures: Auto (on for
+// integrated GPUs, whose memory is the system's), On, Off; for textures loaded from then on. LARECOMP_ASTC_BC7=0/1
+// (test) overrides it.
+static bool astc_as_bc7(void) {
+    static int env = -2;
+    if (env == -2) env = getenv("LARECOMP_ASTC_BC7") ? atoi(getenv("LARECOMP_ASTC_BC7")) != 0 : -1;
+    int mode = env >= 0 ? (env ? COMPACT_TEX_ON : COMPACT_TEX_OFF) : g_settings.compact_textures;
+    bool on = mode == COMPACT_TEX_ON ||
+              (mode == COMPACT_TEX_AUTO && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    static int said = -1;
+    if (on != said) {
+        said = on;
+        LOG("[astc] compact textures %s (%s)\n", on ? "on: ASTC textures kept as BC7" : "off: ASTC textures as RGBA8",
+            env >= 0 ? "LARECOMP_ASTC_BC7" : mode == COMPACT_TEX_AUTO ? (on ? "auto: an integrated GPU" : "auto: a GPU with its own memory")
+                                                                     : "the setting");
+    }
+    if (!on) return false;
+    static int ok = -1;
+    if (ok < 0) {
+        VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        ok = format_supports(VK_FORMAT_BC7_UNORM_BLOCK, need) && format_supports(VK_FORMAT_BC7_SRGB_BLOCK, need) &&
+             vk_bc7_gpu_ready();
+        if (!ok) LOG("[astc] compact textures: no BC7 here - ASTC textures as RGBA8\n");
+    }
+    return ok;
+}
 
 static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     VkFmt mf = fmt_of(t->format);
@@ -358,7 +388,7 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     b->hdr = hdr_target(t, b);
     if (b->hdr) vf = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    b->astc_bw = b->astc_bh = 0;
+    b->astc_bw = b->astc_bh = 0, b->astc_bc7 = false;
     if (!format_supports(vf, need)) {
         bool astc = vf >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && vf <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
         const FormatInfo *fi = t->layout.fmt;
@@ -366,7 +396,9 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
             b->astc_bw = fi->bw;
             b->astc_bh = fi->bh;
             b->astc_srgb = t->format >= 0x87;
-            vf = b->astc_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+            b->astc_bc7 = !render && !b->astc_no_bc7 && astc_as_bc7();  // (render: the GPU writes it - RGBA8)
+            vf = b->astc_bc7 ? (b->astc_srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK)
+                             : b->astc_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
         } else {
             static int nlog;
             if (nlog++ < 20) LOG("[vk] format %d (nvn %#x) not supported: RGBA8 instead\n", vf, t->format);
@@ -400,7 +432,7 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     {
         VmaAllocationInfo info;
         vmaGetAllocationInfo(g_vk.vma, b->mem, &info);
-        b->mem_kind = render ? 2 : b->astc_bw ? 1 : 0;
+        b->mem_kind = render ? 2 : b->astc_bc7 ? 3 : b->astc_bw ? 1 : 0;
         b->mem_bytes = info.size;
         atomic_fetch_add(&vk_tex_bytes[b->mem_kind], b->mem_bytes);
     }
@@ -1015,27 +1047,28 @@ static bool upload_astc_gpu(NvnTexture *t, TexBackend *b, const uint8_t *base, u
                             uint64_t layer_size, bool linear) {
     if (!vk_astc_gpu_ready()) return false;
     uint32_t bw = b->astc_bw, bh = b->astc_bh;
-    uint64_t in_sz = 0, out_sz = 0;
+    uint64_t in_sz = 0, out_sz = 0, bc_sz = 0;  // (bc: the texels as BC7 blocks, behind them - compact textures)
     for (uint32_t lv = 0; lv < levels; lv++) {
         LevelLayout l = tegra_level(&t->layout, lv);
         if (l.wb != (l.w + bw - 1) / bw || l.hb < (l.h + bh - 1) / bh) return false;  // (the decoders' block rows)
         in_sz += (uint64_t)l.wb * l.hb * 16;
         out_sz += ((uint64_t)l.w * l.h * 4 + 15) & ~15ull;
+        bc_sz += (uint64_t)((l.w + 3) / 4) * ((l.h + 3) / 4) * 16;
     }
-    in_sz *= layers, out_sz *= layers;
+    in_sz *= layers, out_sz *= layers, bc_sz = b->astc_bc7 ? bc_sz * layers : 0;
     static int scratch = -2;
     if (scratch == -2) scratch = getenv("LARECOMP_ASTC_SCRATCH") ? atoi(getenv("LARECOMP_ASTC_SCRATCH")) : -1;
     VkCommandBuffer cb = vk_upload_cmd();
     VkSpan s = {0}, w = {0};  // s: the blocks as the CPU writes them, w: where the decoder works (blocks, then texels)
     if (scratch > 0 || (scratch < 0 && vk_transient_sysmem())) {
-        w = vk_gpu_scratch(in_sz + out_sz, vk_astc_gpu_align());
+        w = vk_gpu_scratch(in_sz + out_sz + bc_sz, vk_astc_gpu_align());
         if (w.buf) {
             s = vk_transient(in_sz, 16);
             vk_astc_gpu_stage(cb, s, w, in_sz);
         }
     }
-    if (!w.buf) s = w = vk_transient(in_sz + out_sz, vk_astc_gpu_align());
-    vk_astc_gpu_bind(cb, w.buf, w.off, in_sz + out_sz);
+    if (!w.buf) s = w = vk_transient(in_sz + out_sz + bc_sz, vk_astc_gpu_align());
+    vk_astc_gpu_bind(cb, w.buf, w.off, in_sz + out_sz + bc_sz);
     uint64_t in = 0, out = in_sz;
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
@@ -1056,17 +1089,30 @@ static bool upload_astc_gpu(NvnTexture *t, TexBackend *b, const uint8_t *base, u
             out += ((uint64_t)l.w * l.h * 4 + 15) & ~15ull;
         }
     }
+    if (b->astc_bc7) {  // the texels encoded again as BC7 blocks, behind them (astc_gpu.c)
+        vk_bc7_gpu_bind(cb, w.buf, w.off, in_sz + out_sz + bc_sz);
+        uint64_t tex = in_sz, bc = in_sz + out_sz;
+        for (uint32_t layer = 0; layer < layers; layer++) {
+            for (uint32_t lv = 0; lv < levels; lv++) {
+                LevelLayout l = tegra_level(&t->layout, lv);
+                vk_bc7_gpu_dispatch(cb, tex, bc, l.w, l.h);
+                tex += ((uint64_t)l.w * l.h * 4 + 15) & ~15ull;
+                bc += (uint64_t)((l.w + 3) / 4) * ((l.h + 3) / 4) * 16;
+            }
+        }
+    }
     vk_astc_gpu_barrier(cb);
-    out = in_sz;
+    out = b->astc_bc7 ? in_sz + out_sz : in_sz;
     for (uint32_t layer = 0; layer < layers; layer++) {
         for (uint32_t lv = 0; lv < levels; lv++) {
             LevelLayout l = tegra_level(&t->layout, lv);
-            VkBufferImageCopy rg = {.bufferOffset = w.off + out, .bufferRowLength = l.w, .bufferImageHeight = l.h,
+            uint32_t rw = b->astc_bc7 ? (l.w + 3) / 4 * 4 : l.w, rh = b->astc_bc7 ? (l.h + 3) / 4 * 4 : l.h;
+            VkBufferImageCopy rg = {.bufferOffset = w.off + out, .bufferRowLength = rw, .bufferImageHeight = rh,
                                     .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
                                     .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv), l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
             vk_dl_note_upload((void *)b->image, rg.imageExtent.width, rg.imageExtent.height, rg.imageSubresource.mipLevel);
             vkCmdCopyBufferToImage(cb, w.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
-            out += ((uint64_t)l.w * l.h * 4 + 15) & ~15ull;
+            out += b->astc_bc7 ? (uint64_t)rw / 4 * (rh / 4) * 16 : ((uint64_t)l.w * l.h * 4 + 15) & ~15ull;
         }
     }
     return true;
@@ -1374,6 +1420,11 @@ upload:
     if (dump_small < 0) dump_small = getenv("LARECOMP_DUMP_SMALL_TEX") ? atoi(getenv("LARECOMP_DUMP_SMALL_TEX")) : 0;
     bool dumping = dump_small && (int)t->width <= dump_small && (int)t->height <= dump_small;
     if (b->astc_bw && !dumping && upload_astc_gpu(t, b, base, layers, levels, layer_size, linear)) return;
+    if (b->astc_bc7) {  // (the CPU decoder writes RGBA8: this texture's image made RGBA8 again)
+        b->astc_no_bc7 = true;
+        destroy_image(b);
+        create_image(t, b, false);
+    }
     // a font's glyph sheets with button glyphs (TTYD's button font: runtime/hle/glyphs.c), redrawn below
     b->glyph_font = (int8_t)(glyph_font_match(base, t->width, t->height, t->format, layers) + 1);
     for (uint32_t layer = 0; layer < layers; layer++) {
@@ -1473,6 +1524,13 @@ upload:
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     TexBackend *b = tex_backend_for(t, for_render);
+    if (for_render && b->astc_bc7) {  // (the GPU writes into an ASTC texture: BC7 can't be - RGBA8, as before)
+        b->astc_no_bc7 = true;
+        destroy_image(b);
+        create_image(t, b, false);
+        b->uploaded = false;
+        if (!b->gpu_owned) upload_texture(t, b);
+    }
     if (b->pending_rgba) upload_pending(b);
     if (for_render) b->gpu_owned = true;
     else if (!b->gpu_owned) {

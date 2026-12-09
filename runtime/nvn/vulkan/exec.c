@@ -4338,16 +4338,17 @@ static uint64_t gmem_tried_lo, gmem_tried_hi;  // the window last attempted (gme
 // (textures.c vk_tex_bytes), what VMA has allocated in each memory heap, and the guest heap window's imported memory
 // (a dma-buf window: its bound pieces). Where a Steam Deck's 8 GB of GTT went (issue #3).
 static const char *vk_memory_text(void) {
-    extern _Atomic uint64_t vk_tex_bytes[3];
+    extern _Atomic uint64_t vk_tex_bytes[4];
     static char out[600];
     const VkPhysicalDeviceMemoryProperties *mp;
     vmaGetMemoryProperties(g_vk.vma, &mp);
     VmaBudget bud[VK_MAX_MEMORY_HEAPS];
     vmaGetHeapBudgets(g_vk.vma, bud);
-    uint64_t t0 = atomic_load(&vk_tex_bytes[0]), t1 = atomic_load(&vk_tex_bytes[1]), t2 = atomic_load(&vk_tex_bytes[2]);
-    int n = snprintf(out, sizeof out, "textures %llu MB (%llu MB of them ASTC decoded to RGBA8), render targets %llu MB; "
-                     "allocated", (unsigned long long)((t0 + t1) >> 20), (unsigned long long)(t1 >> 20),
-                     (unsigned long long)(t2 >> 20));
+    uint64_t t0 = atomic_load(&vk_tex_bytes[0]), t1 = atomic_load(&vk_tex_bytes[1]), t2 = atomic_load(&vk_tex_bytes[2]),
+             t3 = atomic_load(&vk_tex_bytes[3]);
+    int n = snprintf(out, sizeof out, "textures %llu MB (ASTC: %llu MB as RGBA8, %llu MB as BC7), render targets %llu MB; "
+                     "allocated", (unsigned long long)((t0 + t1 + t3) >> 20), (unsigned long long)(t1 >> 20),
+                     (unsigned long long)(t3 >> 20), (unsigned long long)(t2 >> 20));
     for (uint32_t i = 0; i < mp->memoryHeapCount && n > 0 && n < (int)sizeof out; i++)
         n += snprintf(out + n, sizeof out - (size_t)n, "%s %llu MB in heap %u%s (%llu MB of it in use)", i ? "," : "",
                       (unsigned long long)(bud[i].statistics.blockBytes >> 20), i,

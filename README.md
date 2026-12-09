@@ -36,6 +36,9 @@ reports and feature requests go on [Issues](https://github.com/gminustwo/origami
   720p or 800p screen
 - Steam Deck presets (Video tab): **Performance**, 60 fps in Handheld mode at the screen's resolution (what a Deck
   starts with), and **Quality**, the full docked picture with SMAA at 30 fps
+- Compact textures (Advanced tab): the game's ASTC textures, which most PC graphics cards can't read, kept as BC7 - a
+  quarter of the memory of unpacking them. On by default for integrated graphics such as the Steam Deck's, whose
+  memory is shared with the system
 - HDR on HDR displays, with peak brightness, paper white and HUD brightness settings
 - The game's button prompts drawn for your controller - Xbox, PlayStation, Switch, or keyboard and mouse - following
   your bindings, in the game's own style (F1 menu, Controls tab: Button icons; Auto follows what you used last)
