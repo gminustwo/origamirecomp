@@ -53,6 +53,7 @@ enum { SKIP_CS, SKIP_NOPROG, SKIP_PROG, SKIP_TOPO, SKIP_PIPE, SKIP_LIST, SKIP_N 
 static uint64_t stat_skip[SKIP_N];
 #define SKIP(r) do { stat_skipped++; stat_skip[r]++; return; } while (0)
 static uint64_t stat_upload_bytes;
+static uint64_t ring_rec_bytes;  // taken from the transient ring by the work recorded since the last submission
 // LARECOMP_VK_PROF=1: render-thread time per category in the fps log (exec = whole command lists, draw = draw(),
 // sets = descriptor sets incl. cbuf copies, vtx = index scan + vertex copies, submit = vkQueueSubmit2)
 static int prof = -1;
@@ -625,12 +626,17 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
         dl_note("submit %llu", (unsigned long long)submit_seq + 1);
         VkResult sr = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
         if (sr == VK_ERROR_DEVICE_LOST) vk_devlost_dump();
+        if (sr == VK_ERROR_OUT_OF_DEVICE_MEMORY || sr == VK_ERROR_OUT_OF_HOST_MEMORY) {
+            extern const char *log_gpu_memory(void);  // (runtime/log.c: amdgpu's VRAM and GTT in use)
+            LOG("[gpu] out of GPU memory at a submission%s%s\n", log_gpu_memory()[0] ? ": " : "", log_gpu_memory());
+        }
         VK_CHECK(sr);
         PROF_ADD(prof_submit);
     }
     pthread_mutex_lock(&seq_lock);
     submit_seq++;
     pthread_mutex_unlock(&seq_lock);
+    ring_rec_bytes = 0;
     cur_sub = (cur_sub + 1) % SUBS;
     stat_flushes++;
     cum_submits++;
@@ -863,8 +869,21 @@ VkSpan vk_gpu_scratch(uint64_t size, uint64_t align) {
 }
 
 static void ring_retire(void) {  // (after each submission; the ring's own chunks are recycled lazily in vk_transient)
-    if (nscr < 2 || submit_seq % 64) return;
+    if (submit_seq % 64) return;
     uint64_t done = vk_completed_seq();
+    // The ring's chunks past the first two that no submission used for ~10 s: freed. A room's load took the ring to 3 GB
+    // (Toad Town: every texture's staging, the decoded ASTC texels too, in one submission) and it kept all of it - on a
+    // Steam Deck, GTT the game then ran out of (issue #3). Loads are held to RING_CAP now (exec_list ring_relieve).
+    for (int i = nchunks - 1; i >= 0 && nchunks > 2; i--) {
+        if (i == active || chunks[i].seq > done || chunks[i].seq + 1200 > submit_seq) continue;
+        vmaDestroyBuffer(g_vk.vma, chunks[i].buf, chunks[i].mem);
+        uint64_t mb = chunks[i].size >> 20;
+        chunks[i] = chunks[--nchunks];
+        if (active == nchunks) active = i;
+        static int nlog;
+        if (nlog++ < 6) LOG("[vk] transient ring: an unused chunk freed (%llu MB), %d left\n", (unsigned long long)mb, nchunks);
+    }
+    if (nscr < 2) return;
     for (int i = nscr - 1; i >= 0 && nscr > 1; i--) {
         if (i == scr_active || scr[i].seq > done || scr[i].seq + 1200 > submit_seq) continue;
         vmaDestroyBuffer(g_vk.vma, scr[i].buf, scr[i].mem);
@@ -884,7 +903,7 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
         if (off + size <= c->size) {
             c->used = off + size;
             c->seq = pending;
-            stat_upload_bytes += size;
+            stat_upload_bytes += size, ring_rec_bytes += size;
             return (VkSpan){c->buf, off, c->ptr + off};
         }
     }
@@ -907,7 +926,7 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
     active = pick;
     chunks[pick].used = size;
     chunks[pick].seq = pending;
-    stat_upload_bytes += size;
+    stat_upload_bytes += size, ring_rec_bytes += size;
     return (VkSpan){chunks[pick].buf, 0, chunks[pick].ptr};
 }
 
@@ -1239,7 +1258,12 @@ static void st_defaults(void) {
     for (int i = 0; i < 8; i++) { st.blend[i][1] = 2; st.blend[i][2] = 1; st.blend[i][3] = 2; st.blend[i][4] = 1; st.blend[i][5] = 1; st.blend[i][6] = 1; }
 }
 
+static const char *vk_memory_text(void);
 void vk_exec_init(void) {
+    {
+        extern void log_gpu_memory_source(const char *(*fn)(void));  // (runtime/log.c: the [perf] line)
+        log_gpu_memory_source(vk_memory_text);
+    }
     prof = getenv("LARECOMP_VK_PROF") != NULL;
     if (prof) prof_up_ns = 0;
     if (g_vk.props.limits.timestampComputeAndGraphics) {
@@ -3944,7 +3968,11 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
 // instead, 64 MB pieces bound into one sparse buffer: a host-pointer import is an amdgpu userptr buffer, whose every
 // page the kernel walks again at each submission that uses it (~5 ms a submission for the 3.3 GB heap on a Steam Deck,
 // ~15 ms a frame - the frame rate's largest cost there); a dma-buf is ordinary GPU memory. LARECOMP_VK_NO_DMABUF=1: the
-// host-pointer import.
+// host-pointer import. Each imported piece takes room in the GPU's share of system memory (amdgpu's GTT: 8 GB on a
+// Steam Deck, whose 1 GB of VRAM leaves textures there too): the whole 4 GB window and Toad Town's textures came to
+// more than that - "Not enough memory for command submission", every new game (issue #3). So where the device has
+// sparse residency (g_vk.sparse_residency) only the pieces holding the game's memory pools are bound, the rest as new
+// pools come into them (gmem_pieces_sync): Toad Town's 1.3 GB of pools sit in 32 of the window's 64 pieces.
 #define GMEM_USAGE (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | \
                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT)
 #define GMEM_PIECE (64ull << 20)
@@ -3953,17 +3981,48 @@ static VkDeviceMemory gmem_mem;                              // (host-pointer im
 static VkDeviceMemory gmem_piece[HEAP_MAX / GMEM_PIECE + 1];  // (dma-buf import) bound into gmem_buf
 static int gmem_npiece;
 static VmaAllocation gmem_alloc;  // (mirror: gmem_mirror) its device-local memory
+static bool gmem_partial;        // (dma-buf import) only pieces with pools bound: gmem_piece[i] null for the others
+static uint32_t gmem_piece_bits; // (dma-buf import) the buffer's memory type bits, for pieces bound later
+static uint32_t gmem_seen_gen;   // (dma-buf import) pool_gen when the bound pieces were last matched to the pools
 static bool gmem_mirror;     // gmem_buf is a device-local copy of the window, not the heap itself (gmem_mirror_make)
 static bool gmem_untracked;  // (Linux) a host-pointer import: no write tracking, no vertex cache
 static uint64_t gmem_base, gmem_size;  // the window: heap offsets [gmem_base, gmem_base + gmem_size)
 // The heap span of the game's memory pools (nvnMemoryPoolInitialize on the game's threads; heap offsets)
 static _Atomic uint64_t pool_lo = UINT64_MAX, pool_hi;
+// How many of the game's pools are in each GMEM_PIECE of the heap now, and a count of pools made: a window of dma-bufs
+// binds the pieces with a pool in them (gmem_pieces_sync)
+#define POOL_PIECES (HEAP_MAX / GMEM_PIECE)
+static _Atomic uint32_t pool_refs[POOL_PIECES];
+static _Atomic uint32_t pool_gen;
+
+static void pool_count(uint64_t addr, uint64_t size, uint32_t flags, int add) {
+    uint64_t lo = addr - HEAP_BASE, hi = lo + size;
+    for (uint64_t p = lo / GMEM_PIECE; p <= (hi - 1) / GMEM_PIECE && p < POOL_PIECES; p++) {
+        if (add > 0) atomic_fetch_add(&pool_refs[p], 1);
+        else if (atomic_load(&pool_refs[p])) atomic_fetch_sub(&pool_refs[p], 1);
+    }
+    (void)flags;
+}
 
 void backend_pool_created(uint64_t addr, uint64_t size, uint32_t flags) {
     if ((flags & NVN_POOL_VIRTUAL) || !size || addr < HEAP_BASE || addr - HEAP_BASE >= HEAP_MAX) return;  // (virtual:
     uint64_t lo = addr - HEAP_BASE, hi = lo + size, v;                                                       // other pools' pages)
     for (v = atomic_load(&pool_lo); lo < v && !atomic_compare_exchange_weak(&pool_lo, &v, lo);) {}
     for (v = atomic_load(&pool_hi); hi > v && !atomic_compare_exchange_weak(&pool_hi, &v, hi);) {}
+    pool_count(addr, size, flags, 1);
+    atomic_fetch_add(&pool_gen, 1);
+}
+
+void backend_pool_finalized(uint64_t addr, uint64_t size, uint32_t flags) {
+    if ((flags & NVN_POOL_VIRTUAL) || !size || addr < HEAP_BASE || addr - HEAP_BASE >= HEAP_MAX) return;  // (as made)
+    pool_count(addr, size, flags, -1);
+}
+
+// A pool in the heap range [off, off + len) now
+static inline bool pool_in(uint64_t off, uint64_t len) {
+    for (uint64_t p = off / GMEM_PIECE; p <= (off + len - 1) / GMEM_PIECE && p < POOL_PIECES; p++)
+        if (atomic_load(&pool_refs[p])) return true;
+    return false;
 }
 
 // Windows replaced by a larger one: freed once the submissions that may still use them are done.
@@ -4012,60 +4071,80 @@ static void gmem_retire(void) {
     gmem_npiece = 0;
 }
 
-static bool gmem_import_dmabuf(uint64_t base, uint64_t size, VkBuffer *pbuf, VkDeviceMemory *pieces, int *npieces) {
+#ifdef __linux__
+// One piece of the heap (heap offset, length) as a dma-buf imported into GPU memory (NULL) or why not
+static const char *gmem_piece_import(uint32_t type_bits, uint64_t off, uint64_t len, VkDeviceMemory *out) {
+    static PFN_vkGetMemoryFdPropertiesKHR fdprops;
+    if (!fdprops) fdprops = (PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryFdPropertiesKHR");
+    if (!fdprops) return "no vkGetMemoryFdPropertiesKHR";
+    int fd = plat_guest_dmabuf(HEAP_BASE + off, len);
+    if (fd < 0) return "no dma-buf (udmabuf)";
+    VkMemoryFdPropertiesKHR fp = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+    uint32_t types = fdprops(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fp) == VK_SUCCESS
+                         ? fp.memoryTypeBits & type_bits : 0;
+    VkImportMemoryFdInfoKHR imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+                                   .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, .fd = fd};
+    VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp, .allocationSize = len,
+                               .memoryTypeIndex = types ? (uint32_t)__builtin_ctz(types) : 0};
+    if (!types || vkAllocateMemory(g_vk.dev, &ai, NULL, out) != VK_SUCCESS) {  // (imported: the fd is the driver's)
+        close(fd);
+        *out = VK_NULL_HANDLE;
+        return types ? "import failed" : "no memory type";
+    }
+    return NULL;
+}
+
+// Sparse binds into buf, waited for: bound before any submission uses them (sparse binds aren't ordered with
+// submissions). NULL or why not.
+static const char *gmem_bind(VkBuffer buf, const VkSparseMemoryBind *binds, int n) {
+    if (!n) return NULL;
+    VkSparseBufferMemoryBindInfo bb = {.buffer = buf, .bindCount = (uint32_t)n, .pBinds = binds};
+    VkBindSparseInfo bs = {.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .bufferBindCount = 1, .pBufferBinds = &bb};
+    VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence fence;
+    if (vkCreateFence(g_vk.dev, &fi, NULL, &fence) != VK_SUCCESS) return "fence";
+    const char *why = NULL;
+    if (vkQueueBindSparse(g_vk.queue, 1, &bs, fence) != VK_SUCCESS ||
+        vkWaitForFences(g_vk.dev, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+        why = "sparse bind failed";
+    vkDestroyFence(g_vk.dev, fence, NULL);
+    return why;
+}
+#endif
+
+// The window [base, base + size) as dma-buf pieces in one sparse buffer. *partial: only the pieces with pools in them
+// (sparse residency; pieces[i] null for the others), *bits the buffer's memory type bits.
+static bool gmem_import_dmabuf(uint64_t base, uint64_t size, VkBuffer *pbuf, VkDeviceMemory *pieces, int *npieces,
+                               bool *partial, uint32_t *bits) {
 #ifndef __linux__
-    (void)base; (void)size; (void)pbuf; (void)pieces; (void)npieces;
+    (void)base; (void)size; (void)pbuf; (void)pieces; (void)npieces; (void)partial; (void)bits;
     return false;
 #else
     static int no = -1;
     if (no < 0) no = getenv("LARECOMP_VK_NO_DMABUF") != NULL;
     if (no || !g_vk.dmabuf_import) return false;
-    PFN_vkGetMemoryFdPropertiesKHR fdprops = (PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetMemoryFdPropertiesKHR");
-    if (!fdprops) return false;
+    bool part = g_vk.sparse_residency;
     VkExternalMemoryBufferCreateInfo eb = {.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                                            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT,
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &eb,
+                             .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | (part ? VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT : 0),
                              .size = size, .usage = GMEM_USAGE};
     VkBuffer buf;
     if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) return false;
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
     VkSparseMemoryBind binds[HEAP_MAX / GMEM_PIECE + 1];
-    int n = 0;
+    int n = 0, nb = 0;
     const char *why = NULL;
     if (GMEM_PIECE % req.alignment) why = "piece alignment";
     for (uint64_t off = 0; off < size && !why; off += GMEM_PIECE, n++) {
         uint64_t len = size - off < GMEM_PIECE ? size - off : GMEM_PIECE;
-        int fd = plat_guest_dmabuf(HEAP_BASE + base + off, len);
-        if (fd < 0) { why = "no dma-buf (udmabuf)"; break; }
-        VkMemoryFdPropertiesKHR fp = {.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-        uint32_t types = fdprops(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fp) == VK_SUCCESS
-                             ? fp.memoryTypeBits & req.memoryTypeBits : 0;
-        VkImportMemoryFdInfoKHR imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
-                                       .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, .fd = fd};
-        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &imp, .allocationSize = len,
-                                   .memoryTypeIndex = types ? (uint32_t)__builtin_ctz(types) : 0};
-        if (!types || vkAllocateMemory(g_vk.dev, &ai, NULL, &pieces[n]) != VK_SUCCESS) {  // (imported: the fd is the driver's)
-            close(fd);
-            why = types ? "import failed" : "no memory type";
-            break;
-        }
-        binds[n] = (VkSparseMemoryBind){.resourceOffset = off, .size = len, .memory = pieces[n]};
+        pieces[n] = VK_NULL_HANDLE;
+        if (part && !pool_in(base + off, len)) continue;  // (no pool there yet: gmem_pieces_sync binds it when one comes)
+        if ((why = gmem_piece_import(req.memoryTypeBits, base + off, len, &pieces[n]))) break;
+        binds[nb++] = (VkSparseMemoryBind){.resourceOffset = off, .size = len, .memory = pieces[n]};
     }
-    if (!why) {
-        VkSparseBufferMemoryBindInfo bb = {.buffer = buf, .bindCount = (uint32_t)n, .pBinds = binds};
-        VkBindSparseInfo bs = {.sType = VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, .bufferBindCount = 1, .pBufferBinds = &bb};
-        VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        VkFence fence;
-        // (bound before any submission uses it: sparse binds aren't ordered with submissions)
-        if (vkCreateFence(g_vk.dev, &fi, NULL, &fence) != VK_SUCCESS) why = "fence";
-        else {
-            if (vkQueueBindSparse(g_vk.queue, 1, &bs, fence) != VK_SUCCESS ||
-                vkWaitForFences(g_vk.dev, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
-                why = "sparse bind failed";
-            vkDestroyFence(g_vk.dev, fence, NULL);
-        }
-    }
+    if (!why) why = gmem_bind(buf, binds, nb);
     if (why) {
         LOG("[vk] guest heap as dma-bufs: %s (piece %d): host-pointer import instead\n", why, n);
         for (int i = 0; i < n; i++) vkFreeMemory(g_vk.dev, pieces[i], NULL);
@@ -4074,7 +4153,53 @@ static bool gmem_import_dmabuf(uint64_t base, uint64_t size, VkBuffer *pbuf, VkD
     }
     *pbuf = buf;
     *npieces = n;
+    *partial = part;
+    *bits = req.memoryTypeBits;
     return true;
+#endif
+}
+
+// (dma-buf window, only pieces with pools bound) The pieces new pools have come into, imported and bound: before a
+// command list records anything (backend_execute) and when a shader gets the window (gmem_info) - the game makes a
+// pool before it submits work that uses it. Binding pieces while work on others is in flight is what sparse residency
+// allows; the bind is waited for, so the next submission has it. Pieces whose pools are gone stay bound (the rooms'
+// pools come back to the same places).
+static void gmem_pieces_sync(void) {
+#ifdef __linux__
+    if (!gmem_buf || !gmem_partial) return;
+    uint32_t gen = atomic_load(&pool_gen);
+    if (gen == gmem_seen_gen) return;
+    gmem_seen_gen = gen;
+    uint64_t t0 = SDL_GetTicksNS();
+    VkSparseMemoryBind binds[HEAP_MAX / GMEM_PIECE + 1];
+    int nb = 0, first = -1;
+    const char *why = NULL;
+    for (int i = 0; i < gmem_npiece && !why; i++) {
+        uint64_t off = (uint64_t)i * GMEM_PIECE, len = gmem_size - off < GMEM_PIECE ? gmem_size - off : GMEM_PIECE;
+        if (gmem_piece[i] || !pool_in(gmem_base + off, len)) continue;
+        if ((why = gmem_piece_import(gmem_piece_bits, gmem_base + off, len, &gmem_piece[i]))) break;
+        if (first < 0) first = i;
+        binds[nb++] = (VkSparseMemoryBind){.resourceOffset = off, .size = len, .memory = gmem_piece[i]};
+    }
+    if (!why) why = gmem_bind(gmem_buf, binds, nb);
+    if (why && nb) {  // (the ones imported for it: not bound, freed)
+        for (int k = 0; k < nb; k++)
+            for (int i = 0; i < gmem_npiece; i++)
+                if (gmem_piece[i] == binds[k].memory) vkFreeMemory(g_vk.dev, gmem_piece[i], NULL), gmem_piece[i] = VK_NULL_HANDLE;
+    }
+    if (why) {
+        static int said;
+        if (said++ < 5) LOG("[vk] guest heap: a piece for new memory pools not bound (%s): shaders read zero there\n", why);
+        return;
+    }
+    if (!nb) return;
+    int bound = 0;
+    for (int i = 0; i < gmem_npiece; i++) bound += gmem_piece[i] != VK_NULL_HANDLE;
+    LOG("[vk] guest heap: %d more pieces bound for new memory pools from heap +%llu MB (now %d of %d, %llu MB), %.1f ms\n",
+        nb, (unsigned long long)((gmem_base + (uint64_t)first * GMEM_PIECE) >> 20), bound, gmem_npiece,
+        (unsigned long long)((uint64_t)bound * GMEM_PIECE >> 20), (SDL_GetTicksNS() - t0) / 1e6);
+#else
+    (void)gmem_partial, (void)gmem_piece_bits, (void)gmem_seen_gen;  // (no dma-bufs here)
 #endif
 }
 
@@ -4127,14 +4252,16 @@ static bool gmem_import(uint64_t base, uint64_t size) {
     VkDeviceMemory mem = VK_NULL_HANDLE, pieces[HEAP_MAX / GMEM_PIECE + 1];
     VmaAllocation alloc = VK_NULL_HANDLE;
     int npieces = 0, mm = gmem_mirror_mode();
-    bool mirror = false;
+    bool mirror = false, partial = false;
+    uint32_t piece_bits = 0, gen = atomic_load(&pool_gen);  // (pools made from here on: gmem_pieces_sync)
     void *host = (void *)(uintptr_t)(HEAP_BASE + base);
     uint64_t t0 = SDL_GetTicksNS();
     // (Windows) the window committed first: the game's memory is committed page by page as it's touched (platform/
     // windows.c lazy_commit), and the host-pointer import refuses a range with reserved pages in it - TTYD's window
     // was mirrored instead (4 GB of video memory, ~600 MB/s of CPU writes copied in, 6 ms more per frame).
     plat_commit(HEAP_BASE + base, size);
-    if (mm == 1 || (!gmem_import_dmabuf(base, size, &buf, pieces, &npieces) && !gmem_import_host(host, size, &buf, &mem))) {
+    if (mm == 1 || (!gmem_import_dmabuf(base, size, &buf, pieces, &npieces, &partial, &piece_bits) &&
+                    !gmem_import_host(host, size, &buf, &mem))) {
         if (mm < 0 || !gmem_mirror_make(base, size, &buf, &alloc)) return false;
         mirror = true;
     }
@@ -4145,13 +4272,20 @@ static bool gmem_import(uint64_t base, uint64_t size) {
     gmem_mirror = mirror;
     memcpy(gmem_piece, pieces, sizeof pieces[0] * (size_t)npieces);
     gmem_npiece = npieces;
+    gmem_partial = partial, gmem_piece_bits = piece_bits, gmem_seen_gen = gen;
     gmem_base = base;
     gmem_size = size;
     LOG("[vk] guest heap %s for shader global memory: %llu MB", mirror ? "mirrored (CPU writes copied in at each submission)"
         : "imported", (unsigned long long)(size >> 20));
     if (base || size < kernel_heap_size()) LOG(" at heap +%llu MB (the game's memory pools)", (unsigned long long)(base >> 20));
     LOG(", %.1f ms", (SDL_GetTicksNS() - t0) / 1e6);
-    if (npieces) LOG(", %d dma-bufs", npieces);
+    if (npieces) {
+        int bound = 0;
+        for (int i = 0; i < npieces; i++) bound += pieces[i] != VK_NULL_HANDLE;
+        if (partial) LOG(", %d of %d dma-bufs (%llu MB: the pieces holding memory pools, more as pools come)", bound, npieces,
+                         (unsigned long long)((uint64_t)bound * GMEM_PIECE >> 20));
+        else LOG(", %d dma-bufs", npieces);
+    }
     if (gmem_idle_ns) LOG(", the old one freed first (%.1f ms waiting for the GPU)", gmem_idle_ns / 1e6), gmem_idle_ns = 0;
     LOG("\n");
     return true;
@@ -4199,6 +4333,41 @@ static bool gmem_want(uint64_t *lo, uint64_t *hi) {
 }
 
 static uint64_t gmem_tried_lo, gmem_tried_hi;  // the window last attempted (gmem_info: not again and again)
+
+// The [perf] line's Vulkan memory (runtime/log.c, on the presenter's thread - this one): the game's textures by kind
+// (textures.c vk_tex_bytes), what VMA has allocated in each memory heap, and the guest heap window's imported memory
+// (a dma-buf window: its bound pieces). Where a Steam Deck's 8 GB of GTT went (issue #3).
+static const char *vk_memory_text(void) {
+    extern _Atomic uint64_t vk_tex_bytes[3];
+    static char out[600];
+    const VkPhysicalDeviceMemoryProperties *mp;
+    vmaGetMemoryProperties(g_vk.vma, &mp);
+    VmaBudget bud[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(g_vk.vma, bud);
+    uint64_t t0 = atomic_load(&vk_tex_bytes[0]), t1 = atomic_load(&vk_tex_bytes[1]), t2 = atomic_load(&vk_tex_bytes[2]);
+    int n = snprintf(out, sizeof out, "textures %llu MB (%llu MB of them ASTC decoded to RGBA8), render targets %llu MB; "
+                     "allocated", (unsigned long long)((t0 + t1) >> 20), (unsigned long long)(t1 >> 20),
+                     (unsigned long long)(t2 >> 20));
+    for (uint32_t i = 0; i < mp->memoryHeapCount && n > 0 && n < (int)sizeof out; i++)
+        n += snprintf(out + n, sizeof out - (size_t)n, "%s %llu MB in heap %u%s (%llu MB of it in use)", i ? "," : "",
+                      (unsigned long long)(bud[i].statistics.blockBytes >> 20), i,
+                      mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? " (device-local)" : "",
+                      (unsigned long long)(bud[i].statistics.allocationBytes >> 20));
+    if (n > 0 && n < (int)sizeof out) {
+        uint64_t ring = 0;
+        for (int i = 0; i < nchunks; i++) ring += chunks[i].size;
+        n += snprintf(out + n, sizeof out - (size_t)n, ", transient ring %llu MB in %d chunks", (unsigned long long)(ring >> 20), nchunks);
+    }
+    if (gmem_buf && !gmem_mirror && n > 0 && n < (int)sizeof out) {
+        uint64_t bytes = gmem_size;
+        if (gmem_npiece) {
+            bytes = 0;
+            for (int i = 0; i < gmem_npiece; i++) bytes += gmem_piece[i] ? GMEM_PIECE : 0;
+        }
+        snprintf(out + n, sizeof out - (size_t)n, ", guest heap window %llu MB imported", (unsigned long long)(bytes >> 20));
+    }
+    return out;
+}
 
 // How much of the window shaders reach: its size, but at most the device's storage buffer range (NVIDIA: 4 GB - 1).
 // TTYD's window grows to exactly 4 GB when the Glitz Pit arena loads; a 4 GB descriptor is past that limit and
@@ -4265,6 +4434,7 @@ static VkDescriptorBufferInfo gmem_info(void) {
             said = true, LOG("[vk] the game's memory pools (heap +%llu MB to +%llu MB) reach outside the heap window "
                              "(+%llu MB to +%llu MB)\n", (unsigned long long)(pl >> 20), (unsigned long long)(ph >> 20),
                              (unsigned long long)(gmem_base >> 20), (unsigned long long)((gmem_base + gmem_size) >> 20));
+        gmem_pieces_sync();  // (new pools since: their pieces bound)
         return (VkDescriptorBufferInfo){gmem_buf, 0, gmem_reach()};
     }
     static uint32_t zero[1024];
@@ -8199,9 +8369,28 @@ void renderer_save_texture_raw(TexBackend *b, const char *path) { save_texture(b
 static void renderer_save_texture_alpha(TexBackend *b, const char *path) { save_texture(b, path, false, true); }
 
 // ================================================================== executor (exec_list)
+// Uploads held to RING_CAP of the transient ring per submission: past it, between two commands, the work so far is
+// submitted and waited for, so the ring's chunks come free again. A room's load put every texture's staging (and the
+// decoded ASTC texels) into one submission: 3 GB of ring at Toad Town, kept - with its textures, more than a Steam
+// Deck's GPU could have (issue #3). Not while transform feedback runs or an occlusion count spans commands (neither
+// may cross a submission). LARECOMP_VK_RING_CAP=<MB> (0: no cap).
+#define RING_CAP_DEFAULT (512ull << 20)
+static void ring_relieve(void) {
+    static uint64_t cap = ~0ull;
+    if (cap == ~0ull) cap = getenv("LARECOMP_VK_RING_CAP") ? strtoull(getenv("LARECOMP_VK_RING_CAP"), NULL, 10) << 20 : RING_CAP_DEFAULT;
+    if (!cap || ring_rec_bytes < cap || xfb_active || oq_counting) return;
+    static int nlog;
+    uint64_t t0 = SDL_GetTicksNS(), mb = ring_rec_bytes >> 20;
+    wait_why = "uploads past the ring's cap";
+    renderer_flush();
+    if (nlog++ < 5) LOG("[vk] transient ring: %llu MB of uploads in one submission - submitted and waited for (%.1f ms)\n",
+                        (unsigned long long)mb, (SDL_GetTicksNS() - t0) / 1e6);
+}
+
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
     for (int guard = 0; guard < 10000000; guard++) {
+        ring_relieve();
         CmdRec *r = (CmdRec *)(uintptr_t)p;
         void *x = r->extra;
         if (r->op < CMD_COUNT) op_counts[r->op]++;
@@ -8509,6 +8698,7 @@ static void exec_list(uint64_t handle, int depth) {
 
 void backend_execute(uint64_t handle) {
     gmem_grow();  // (macOS: the heap window grown before this list records anything)
+    gmem_pieces_sync();  // (a dma-buf window binding only pools' pieces: the pieces of pools made since, bound)
     PROF_T0();
     exec_list(handle, 0);
     PROF_ADD(prof_exec);

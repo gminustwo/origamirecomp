@@ -28,6 +28,12 @@ void log_finish(const char *how);
 intptr_t log_before_exec(const char *why);
 // The presenter, each frame: a [perf] line every 30 s (frame rate, average and worst frame times, memory)
 void log_frame_presented(void);
+// The GPU in use (its PCI vendor and device), for log_gpu_memory
+void log_gpu_pci(unsigned vendor, unsigned device);
+// (Linux, amdgpu) its memory in use, "VRAM <used> of <total> MB, GTT <used> of <total> MB"; "" where there are no figures
+const char *log_gpu_memory(void);
+// What the renderer's own allocations take, for the [perf] line (fn: on the presenter's thread)
+void log_gpu_memory_source(const char *(*fn)(void));
 
 #ifdef __cplusplus
 }

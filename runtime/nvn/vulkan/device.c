@@ -216,6 +216,12 @@ static void pick_device(void) {
     free(qp);
     if (g_vk.qfam == UINT32_MAX) FATAL("no graphics+present queue\n");
     LOG("[vk] using %s\n", g_vk.props.deviceName);
+    {
+        extern void log_gpu_pci(unsigned vendor, unsigned device);  // (runtime/log.c)
+        extern const char *log_gpu_memory(void);
+        log_gpu_pci(g_vk.props.vendorID, g_vk.props.deviceID);
+        if (log_gpu_memory()[0]) LOG("[vk] GPU memory: %s\n", log_gpu_memory());
+    }
     {   // The driver's own version number (issue #131's Intel driver logged only "Intel driver"): each vendor packs it
         // its own way - NVIDIA 10.8.8.6 bits (610.88), Intel's Windows driver its build (31.0.101.2135 -> 101.2135),
         // the rest (Mesa, AMD) Vulkan's major.minor.patch
@@ -386,6 +392,11 @@ static void create_device(void) {
         ext[n_ext++] = VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME;
         ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
     }
+    // ...and of it only the pieces holding the game's memory pools: each imported piece takes room in the GPU's share
+    // of system memory (amdgpu's GTT, 8 GB on a Steam Deck), and the whole 4 GB window left too little for Toad Town's
+    // textures - "Not enough memory for command submission" (issue #3). LARECOMP_VK_GMEM_WHOLE=1: every piece bound.
+    g_vk.sparse_residency = g_vk.dmabuf_import && have.features.sparseResidencyBuffer &&
+                            g_vk.props.sparseProperties.residencyNonResidentStrict && !getenv("LARECOMP_VK_GMEM_WHOLE");
     // NVIDIA DLSS (dlss.cpp): the device extensions NGX asks for; DLSS is left out when this GPU lacks one of them
     bool dlss_exts = false;
     if (v13 && !g_vk.gl) {
@@ -556,6 +567,7 @@ static void create_device(void) {
     g_vk.depth_clamp = h->depthClamp;
     b->largePoints = h->largePoints;
     b->sparseBinding = g_vk.dmabuf_import;
+    b->sparseResidencyBuffer = g_vk.sparse_residency;
     b->wideLines = h->wideLines;
     b->imageCubeArray = h->imageCubeArray;
     b->sampleRateShading = h->sampleRateShading;
