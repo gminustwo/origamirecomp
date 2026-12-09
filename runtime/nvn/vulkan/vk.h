@@ -204,6 +204,7 @@ typedef struct TexBackend {
                     // like UI, not filled like the scene's composite (exec.c ui_boxed)
     uint64_t touched_frame, frame_cleared;
     uint32_t level_gen;
+    uint32_t memory_log_pass;  // (vk_textures_memory_log: counted once among the textures sharing this image)
     float sx, sy;
     void *pending_rgba;  // host-produced pixels (video) waiting to be uploaded on the render thread
     uint32_t pending_w, pending_h, pending_stride;

@@ -1157,6 +1157,8 @@ void backend_present(NvnTexture *t) {
     } else {
         renderer_submit();
     }
+    extern void vk_textures_rescale(void);  // (textures.c: a new render size's images, the old ones freed first)
+    vk_textures_rescale();
     extern void vk_prof_frame(uint64_t frame, uint64_t present_ns);
     vk_prof_frame(total_frames, SDL_GetTicksNS() - t0);
     frames++;

@@ -551,13 +551,86 @@ static void share_unlink(TexBackend *b) {
     b->shared = false;
 }
 
+static bool target_stale(const NvnTexture *t, const TexBackend *b) {
+    float sx, sy;
+    target_scale(t, &sx, &sy);
+    return b->scalable && b->image && (b->sx != sx || b->sy != sy || b->hdr != hdr_target(t, b));
+}
+
+static void log_heaps(const char *when) {
+    const VkPhysicalDeviceMemoryProperties *mp;
+    vmaGetMemoryProperties(g_vk.vma, &mp);
+    VmaBudget bud[VK_MAX_MEMORY_HEAPS];
+    vmaGetHeapBudgets(g_vk.vma, bud);
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++)
+        LOG("[vk] rescale %s: heap %u%s %llu of %llu MB used\n", when, i,
+            mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT ? " (video)" : "",
+            (unsigned long long)(bud[i].usage >> 20), (unsigned long long)(bud[i].budget >> 20));
+}
+
+// Between frames (nothing is being recorded): every stale target's image goes before any new one is made. With old and
+// new alive together a nearly full card put the new ones in system memory for good (10 fps after 4K -> 1440p).
+void vk_textures_rescale(void) {
+    int stale = 0;
+    for (int i = 0; i < g_nlive; i++)
+        if (g_live[i]->backend && target_stale(g_live[i], g_live[i]->backend)) stale++;
+    if (!stale) return;
+    log_heaps("before");
+    renderer_flush();  // no work in flight uses the old images from here on
+    for (int i = 0; i < g_nlive; i++) {
+        TexBackend *b = g_live[i]->backend;
+        if (!b || !target_stale(g_live[i], b)) continue;
+        views_forget(b);
+        vmaDestroyImage(g_vk.vma, b->image, b->mem);
+        b->image = VK_NULL_HANDLE;
+        b->mem = VK_NULL_HANDLE;
+    }
+    log_heaps("freed");
+    for (int i = 0; i < g_nlive; i++) {
+        TexBackend *b = g_live[i]->backend;
+        if (b && b->scalable && !b->image) create_image(g_live[i], b, true);
+    }
+    log_heaps("after");
+}
+
+// Video memory by kind and the biggest images ([hitch] lines under LARECOMP_VK_PROF)
+void vk_textures_memory_log(void) {
+    enum { SHADOW, TARGET, OTHER, KINDS };
+    static const char *const kind_name[KINDS] = {"shadow maps", "render targets", "other textures"};
+    uint64_t total[KINDS] = {0};
+    int count[KINDS] = {0};
+    struct { uint64_t size; uint32_t w, h, layers; int kind; } top[6] = {0};
+    static uint32_t pass;
+    pass++;
+    for (int i = 0; i < g_nlive; i++) {
+        const NvnTexture *t = g_live[i];
+        TexBackend *b = t->backend;
+        if (!b || !b->mem || b->memory_log_pass == pass) continue;
+        b->memory_log_pass = pass;
+        VmaAllocationInfo info;
+        vmaGetAllocationInfo(g_vk.vma, b->mem, &info);
+        int kind = shadow_map_factor(t) ? SHADOW : b->scalable ? TARGET : OTHER;
+        total[kind] += info.size;
+        count[kind]++;
+        int slot = 5;
+        if (info.size > top[slot].size) {
+            top[slot].size = info.size, top[slot].w = b->width, top[slot].h = b->height, top[slot].layers = b->layers, top[slot].kind = kind;
+            for (; slot > 0 && top[slot].size > top[slot - 1].size; slot--) { typeof(top[0]) swap = top[slot]; top[slot] = top[slot - 1]; top[slot - 1] = swap; }
+        }
+    }
+    LOG("[vk] video memory by kind:");
+    for (int k = 0; k < KINDS; k++) LOG(" %s %llu MB (%d)", kind_name[k], (unsigned long long)(total[k] >> 20), count[k]);
+    LOG("; biggest:");
+    for (int i = 0; i < 6 && top[i].size; i++)
+        LOG(" %ux%ux%u %s %llu MB", top[i].w, top[i].h, top[i].layers, kind_name[top[i].kind], (unsigned long long)(top[i].size >> 20));
+    LOG("\n");
+}
+
 static TexBackend *tex_backend_for(NvnTexture *t, bool gpu_write) {
     TexBackend *b = t->backend;
     if (b) {
         // output resolution changed, or HDR output turned on or off: reallocate
-        float sx, sy;
-        target_scale(t, &sx, &sy);
-        if (b->scalable && (b->sx != sx || b->sy != sy || b->hdr != hdr_target(t, b))) {
+        if (target_stale(t, b)) {  // (vk_textures_rescale normally got there first, at the end of the frame)
             if (b->hdr != hdr_target(t, b))
                 LOG("[hdr] frame %llu: %p %ux%u f%#x made %s\n", (unsigned long long)renderer_present_count(), (void *)t,
                     t->width, t->height, t->format, b->hdr ? "RGBA8 again" : "RGBA16F");
@@ -1043,7 +1116,11 @@ static bool upload_astc_gpu(NvnTexture *t, TexBackend *b, const uint8_t *base, u
     if (scratch == -2) scratch = getenv("LARECOMP_ASTC_SCRATCH") ? atoi(getenv("LARECOMP_ASTC_SCRATCH")) : -1;
     VkCommandBuffer cb = vk_upload_cmd();
     VkSpan s = {0}, w = {0};  // s: the blocks as the CPU writes them, w: where the decoder works (blocks, then texels)
-    if (scratch > 0 || (scratch < 0 && vk_transient_sysmem())) {
+    // (a span bigger than a ring chunk is made on its own, in system memory when it doesn't fit the device-local window)
+    bool big = in_sz + out_sz > (64ull << 20);
+    if (big) LOG("[astc] %ux%u texture, %llu MB to decode: %s\n", b->width, b->height, (unsigned long long)((in_sz + out_sz) >> 20),
+                 scratch == 0 ? "in the ring" : "in GPU scratch");
+    if (scratch > 0 || (scratch < 0 && (big || vk_transient_sysmem()))) {
         w = vk_gpu_scratch(in_sz + out_sz, vk_astc_gpu_align());
         if (w.buf) {
             s = vk_transient(in_sz, 16);

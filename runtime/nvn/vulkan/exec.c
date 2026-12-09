@@ -1126,6 +1126,9 @@ void vk_prof_frame(uint64_t frame, uint64_t present_ns) {
             (unsigned long long)(prof_views_created >= l_views ? prof_views_created - l_views : prof_views_created),
             D(prof_view_ns, l_view), D(prof_img_ns, l_img));
 #undef D
+        ring_log_memory("at the hitch");
+        extern void vk_textures_memory_log(void);
+        vk_textures_memory_log();
     }
     last_t = now; l_exec = cum_exec; l_wait = cum_wait; l_draws = cum_draws; l_subs = cum_submits;
     l_draw = prof_draw, l_pre = prof_pre, l_key = prof_key, l_dyn = prof_dyn, l_sets = prof_sets, l_tex = prof_tex;
