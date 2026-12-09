@@ -854,6 +854,11 @@ void log_start_lines(const char *how) {
     bool have_dir = exe_dir(dir, sizeof dir);
     snprintf(probe, sizeof probe, "%s/../Makefile", dir);
     bool source = have_dir && file_exists(probe);
+#if defined(__linux__) && !defined(__ANDROID__)
+    // an AppImage: its own folder, not the read-only mount it runs from (/tmp/.mount_*, which says "FUSE": issue #3)
+    const char *ai = getenv("APPIMAGE"), *ai_slash = ai ? strrchr(ai, '/') : NULL;
+    if (ai_slash && ai_slash > ai) snprintf(dir, sizeof dir, "%.*s", (int)(ai_slash - ai), ai), have_dir = true;
+#endif
 #if defined(__ANDROID__)
     snprintf(package, sizeof package, "the APK");
 #elif defined(__APPLE__)
