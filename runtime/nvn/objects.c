@@ -275,6 +275,7 @@ NVN(nvnMemoryPoolFinalize) {
     NvnPool *p = HOST(NvnPool, A(0));
     if (nvn_live_take(p, "memory pool", A(0))) {
         if (pool_log()) LOG("[pool] finalize %llx +%llx\n", (unsigned long long)p->storage, (unsigned long long)p->size);
+        backend_pool_finalized(p->storage, p->size, p->flags);
         free(p->pages);
         free(p);
     }

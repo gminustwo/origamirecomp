@@ -50,6 +50,8 @@ typedef struct {
     bool qsparse;       // the queue binds sparse memory (VK_QUEUE_SPARSE_BINDING_BIT)
     bool depth_clamp;    // the device clamps depth (VkPhysicalDeviceFeatures depthClamp, enabled): exec.c
     bool dmabuf_import;  // the guest heap as dma-bufs in a sparse buffer (exec.c gmem_import_dmabuf)
+    bool sparse_residency;  // ... with only the pieces holding the game's memory pools bound (sparseResidencyBuffer,
+                            // unbound reads zero: residencyNonResidentStrict) - exec.c gmem_pieces_sync
     uint64_t max_alloc;  // largest single allocation / buffer (maxMemoryAllocationSize, maxBufferSize)
     uint64_t max_sbuf_range;  // largest storage buffer descriptor range (maxStorageBufferRange: 4 GB - 1 on NVIDIA)
     bool output_layer;  // vertex shaders may write gl_Layer (shaderOutputLayer)
@@ -209,6 +211,8 @@ typedef struct TexBackend {
     uint32_t pending_w, pending_h, pending_stride;
     uint8_t astc_bw, astc_bh;  // ASTC without GPU support: decoded to RGBA8 on upload (runtime/nvn/astc.c)
     bool astc_srgb;
+    uint8_t mem_kind;    // its memory counted in vk_tex_bytes[mem_kind] (textures.c): 0 as the game has it, 1 ASTC
+    uint64_t mem_bytes;  // decoded, 2 a render target
     uint8_t *sparse;     // sparse textures: their bytes gathered from the virtual pool's mapped pages
     uint32_t sparse_gen; // the pool's mapping generation those bytes reflect
     uint64_t sparse_hot; // (no write tracking) looked at closely at every check until this frame: the mapping just changed

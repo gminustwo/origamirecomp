@@ -320,6 +320,10 @@ static VkResult create_sampled_image(const VkImageCreateInfo *ci, const VmaAlloc
     return r;
 }
 
+// The textures' memory by kind, for the [perf] line (exec.c vk_memory_text): 0 the game's textures in their own
+// formats, 1 ASTC ones decoded to RGBA8 (a GPU without ASTC: 4 to 16 times their size), 2 render targets
+_Atomic uint64_t vk_tex_bytes[3];
+
 static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     VkFmt mf = fmt_of(t->format);
     b->sx = b->scalable ? g_rs_x : 1;
@@ -393,6 +397,13 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
         VK_CHECK(vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL));
         depthfmt = false;
     }
+    {
+        VmaAllocationInfo info;
+        vmaGetAllocationInfo(g_vk.vma, b->mem, &info);
+        b->mem_kind = render ? 2 : b->astc_bw ? 1 : 0;
+        b->mem_bytes = info.size;
+        atomic_fetch_add(&vk_tex_bytes[b->mem_kind], b->mem_bytes);
+    }
     b->format = vf;
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
     b->aspect = depthfmt ? aspect_of(t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -446,6 +457,7 @@ static uint32_t level_h(const TexBackend *b, uint32_t lv) { uint32_t v = b->heig
 
 static void destroy_image(TexBackend *b) {
     views_forget(b);
+    if (b->mem_bytes) atomic_fetch_sub(&vk_tex_bytes[b->mem_kind], b->mem_bytes), b->mem_bytes = 0;
     if (b->image || b->mem) defer((Dead){.img = b->image, .mem = b->mem});  // (never the same allocation twice)
     b->image = VK_NULL_HANDLE;
     b->mem = VK_NULL_HANDLE;
