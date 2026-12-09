@@ -87,7 +87,8 @@ static const GameLibTables *open_lib(const char *path) {
     path = private_copy(path);
 #endif
 #ifdef _WIN32
-    HMODULE h = LoadLibraryA(path);
+    char full[1100];  // (a relative path is looked for in the program's folder first, where an old copy may be)
+    HMODULE h = LoadLibraryA(_fullpath(full, path, sizeof full) ? full : path);
     if (!h) { snprintf(g_error, sizeof g_error, "can't load %s (error %lu)", path, GetLastError()); return NULL; }
     GameLibEntry entry = (GameLibEntry)(void *)GetProcAddress(h, GAMELIB_ENTRY);
 #else
