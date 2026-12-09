@@ -37,6 +37,8 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
 bool opt_text_editing(const char *label);
 // the next row is shown greyed out and can't be changed (e.g. not used with the current choice above)
 void opt_disable_next(void);
+// the explanation on the right is taken again from this frame's rows (a value it shows changed, with nothing selected)
+void opt_desc_refresh(void);
 // rows after this sit one step in (+1) or back out (-1): options that belong to the row above
 void opt_indent(int step);
 void opt_end(void);

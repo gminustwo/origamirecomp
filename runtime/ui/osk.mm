@@ -113,11 +113,12 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     ImGui::Text("%s_", text);
     ImGui::PopTextWrapPos();
     ImGui::PopFont();
-    static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789"};
-    static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789"};
+    // (the last row: what a path needs - the start screen's game files path, issue #4 - and a report's punctuation)
+    static const char *rows_u[] = {"ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ-.'!", "0123456789", "/\\:_~(),?&"};
+    static const char *rows_l[] = {"abcdefghij", "klmnopqrst", "uvwxyz-.'!", "0123456789", "/\\:_~(),?&"};
     const char **rows = upper ? rows_u : rows_l;
     float k = 70 * scale;
-    for (int row = 0; row < 4; row++) {
+    for (int row = 0; row < 5; row++) {
         for (int i = 0; rows[row][i]; i++) {
             if (i) ImGui::SameLine();
             char lbl[8] = {rows[row][i], 0};

@@ -31,7 +31,8 @@ CPU). Set it up once in Desktop Mode; play it from Game Mode afterwards:
 
 To keep those 8 GB on the SD card instead, move `~/.local/share/origamirecomp` there before the setup and leave a
 link in its place (`ln -s /run/media/deck/<card name>/origamirecomp ~/.local/share/origamirecomp`). The folder picker is a
-desktop file dialog, which is why the setup is done in Desktop Mode. The log is
+desktop file dialog, which is why the setup is done in Desktop Mode (in Game Mode, type the folder's path in **Or type
+its path** with the on-screen keyboard instead). The log is
 `~/.local/share/origamirecomp/origamirecomp.log`: attach it to bug reports.
 
 ### Performance on the Deck
@@ -71,6 +72,14 @@ Needs: a distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 
 (Mesa RADV / ANV / NVK / Turnip / Asahi Honeykrisp, or NVIDIA's), and on x86-64 a CPU with SSE4.2 (2008 or newer;
 with AVX2, 2013 or newer, the game code is built to run faster).
 The start screen asks for the folder with your own game files and sets them up.
+
+The folder and package pickers are your desktop's file chooser: SDL asks the desktop portal (`xdg-desktop-portal` with
+a backend for your desktop, such as `xdg-desktop-portal-gtk`, `-gnome` or `-kde`) and falls back to `zenity`. With
+neither installed (some window managers and minimal desktops) nothing opens: the start screen says so, and the log
+has the reason (`[launcher] the file picker didn't open: ...`). Install one of them, or type the path in **Or type its
+path**, or drag the folder or `.nup` package onto the window. From a terminal,
+`./OrigamiRecomp-<version>-linux-x86_64.AppImage --prepare --game=<folder>` sets the game files up without the start
+screen.
 
 Everything the app writes lives in `~/.local/share/origamirecomp` (`$XDG_DATA_HOME/origamirecomp`): game files (`extracted/`),
 saves, settings (`origamirecomp.ini`), shader caches, imported fonts. Started without a terminal the log is
