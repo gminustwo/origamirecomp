@@ -360,6 +360,7 @@ SDL_Gamepad *input_gamepad(void) { return host_test ? NULL : pad; }  // (binding
 // confirms as in every menu, so both it and play's A (the right button) close a message.
 static uint8_t pad_menu[4];  // SDL_GAMEPAD_BUTTON_SOUTH, EAST, WEST, NORTH: pressed in a menu
 static uint32_t pad_was;
+static _Atomic uint32_t pad_host_now;  // the controller's buttons held now (PADB bits): fast-forward's (input_ff_held)
 
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
 static void recompute_pad(void) {
@@ -377,6 +378,7 @@ static void recompute_pad(void) {
     }
     uint32_t pressed = host & ~pad_was, menu_held = 0;
     pad_was = host;
+    pad_host_now = host;
     extern bool game_message_screen(void);  // runtime/hle/game.c
     bool message = pressed & 15 ? game_message_screen() : false;
     for (int f = 0; f < 4; f++) {
@@ -967,6 +969,14 @@ void input_frame(uint64_t frame) {
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
 
+// Fast-forward's binding held (runtime/hle/game.c game_ff_frame): its controller button (g_bind_ff_pad) or its key
+// (BIND_FAST_FORWARD), not while the overlay menu or the name entry has the controls
+bool input_ff_held(void) {
+    if (menu_input_captured()) return false;
+    int sc = g_bind_key[BIND_FAST_FORWARD], pb = g_bind_ff_pad;
+    return (sc > 0 && held_key(sc)) || (pb >= 0 && pb < 32 && (pad_host_now >> pb & 1));
+}
+
 
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
@@ -1039,6 +1049,12 @@ static void fill_state(Cpu *c) {
     if (!menu && sampling >= menu_a_from && sampling < menu_a_to) b |= 1ull << BTN_A;  // (a click on a menu item)
     if (!menu && sampling >= menu_b_from && sampling < menu_b_to) b |= 1ull << BTN_B;  // (Left Alt let go: back)
     if (!menu && sampling >= flick_from && sampling < flick_to) b |= 1ull << flick_button;  // (a mouse flick: Spring Ball)
+    {   // Fast-forward on (runtime/hle/game.c game_ff_frame): A held is pressed every other game frame, so the game's
+        // text goes by - each line typed out, then the next - without pressing A for every one
+        extern _Atomic int g_game_turbo;
+        uint32_t frame = *(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x184a000);  // (the game's frame number)
+        if (g_game_turbo && !menu && (b >> BTN_A & 1) && (frame & 1)) b &= ~(1ull << BTN_A);
+    }
     bool legacy = legacy_swap && game_in_play();  // (Legacy sticks: in play only - menus get the sticks as they are)
     // (Swap map sticks, issue #91: on the map screen the controller's sticks trade places - the left one pans the map,
     // the right one turns it; the game has it the other way round)

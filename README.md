@@ -49,6 +49,12 @@ screen).
   Steam Controller), as on the Switch. On a controller without one (Xbox), turn Motion controls off to move them with
   the stick: the Motion tab (Settings on the start screen, or the F1 menu in game), which also shows where the game's
   own setting is
+- Fast-forward: hold the right stick in (or the key left of 1) and the game runs 4 times as fast - scenes, text and
+  play alike; holding A meanwhile turns the pages of the game's text by itself. Speed (2x to 8x, or as fast as your
+  computer goes) and hold or press-to-toggle on the Gameplay tab; the buttons on the Controls tab
+- Skippable movies: Start or A ends the game's movies (the few scenes it plays as video), which the game itself never
+  lets you skip (Gameplay tab: Skip movies). Its other scenes are played out as they go, with no end to jump to:
+  fast-forward through those. The game's own Skip (B) on repeat trips such as the ropeway and the boat works as always
 - Cheats (F1 menu, Cheats tab): infinite HP, max coins, infinite confetti, infinite battle ring time and ring moves
 - Mods (F1 menu, Mods tab): game file (RomFS) mods made for emulators or a modded Switch - GameBanana's, however
   their archives are laid out - in the `mods` folder, switched on and off and put in order

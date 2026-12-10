@@ -28,7 +28,10 @@ enum {
     // back (B; Left Alt). Not bindings in play: they don't conflict with the ones above, and take a single key. A
     // modifier (Left Alt) as back acts as it's let go by itself, so Alt+Tab / Alt+Enter aren't also back.
     BIND_MENU_ACCEPT, BIND_MENU_BACK,
-    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + beams + menu keys
+    // the port's own: fast-forward (held, or a press to turn it on and off: runtime/hle/game.c game_ff_frame), a single
+    // key in the menu keys' set (anywhere, not a binding in play), and a controller button of its own (g_bind_ff_pad)
+    BIND_FAST_FORWARD,
+    BIND_KEY_COUNT                                       // keyboard: buttons + both sticks + beams + menu keys + fast-forward
 };
 #define BIND_PLAY_KEY_COUNT BIND_MENU_ACCEPT              // (the keyboard's bindings in play: those before the menu keys)
 enum { BIND_DEV_PAD, BIND_DEV_KEY };
@@ -39,6 +42,9 @@ enum { BIND_MOUSE_LEFT = 512 /* SDL_SCANCODE_COUNT */, BIND_MOUSE_MIDDLE, BIND_M
        BIND_WHEEL_UP, BIND_WHEEL_DOWN, BIND_KEY_HOST_COUNT };
 
 extern int16_t g_bind_pad[BIND_PAD_COUNT];  // PADB value per Switch button
+extern int16_t g_bind_ff_pad;               // fast-forward's controller button (PADB value; -1 none): the right stick's press
+// The controller button bound to `slot`: a Switch button's (g_bind_pad) or fast-forward's (BIND_FAST_FORWARD); -1 none
+int bind_pad_host(int slot);
 extern int16_t g_bind_key[BIND_KEY_COUNT];  // SDL_Scancode / BIND_MOUSE_* per input (0 = none)
 // A keyboard binding can be a combo (issue #30: E + 1 for a visor, 1 for a beam): g_bind_key is the key that completes
 // it, these the ones held with it, in the order they were pressed (0 = none). In play a binding is on while all its
