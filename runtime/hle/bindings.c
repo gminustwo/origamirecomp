@@ -31,7 +31,7 @@ _Static_assert(BIND_MOUSE_LEFT == SDL_SCANCODE_COUNT, "mouse buttons follow SDL'
     SDL_SCANCODE_T, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_R, \
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, \
     SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, \
-    SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT}
+    SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT, SDL_SCANCODE_GRAVE}
 // GameCube layout (g_settings.gamecube; issue #62): a GameCube controller's buttons where the game's Classic scheme
 // (the GameCube's controls, on a Switch controller's buttons: Remastered's manual, pp. 10-11) has them, so each does
 // what it did on the GameCube - GC_DEFAULTS:
@@ -57,6 +57,13 @@ _Static_assert(BIND_MOUSE_LEFT == SDL_SCANCODE_COUNT, "mouse buttons follow SDL'
 static const int16_t k_def_pad[BIND_PAD_COUNT] = DEF_PAD, k_def_key[BIND_KEY_COUNT] = DEF_KEY, k_def_gc[BIND_PAD_COUNT] = GC_DEFAULTS;
 int16_t g_bind_pad[BIND_PAD_COUNT] = DEF_PAD, g_bind_key[BIND_KEY_COUNT] = DEF_KEY;
 int16_t g_bind_key_mod[BIND_KEY_COUNT][BIND_MODS];  // (the defaults: single keys)
+// Fast-forward on the controller: the right stick's press by default, as Other M Recompiled's (the game has no use for
+// it: its button guides name none). Not in the GameCube layout's table: the same in both.
+#define DEF_FF_PAD SDL_GAMEPAD_BUTTON_RIGHT_STICK
+int16_t g_bind_ff_pad = DEF_FF_PAD;
+int bind_pad_host(int slot) {
+    return slot == BIND_FAST_FORWARD ? g_bind_ff_pad : slot >= 0 && slot < BIND_PAD_COUNT ? g_bind_pad[slot] : -1;
+}
 // The controller's bindings are two tables: the GameCube layout's and the other controllers'. g_bind_pad is the one in
 // use (everything reads and edits it), g_bind_other the one waiting; bind_gamecube_set trades them.
 static int16_t g_bind_other[BIND_PAD_COUNT] = GC_DEFAULTS;
@@ -80,7 +87,7 @@ static int16_t *gc_table(void) { return g_gc_on ? g_bind_pad : g_bind_other; }
     SDL_SCANCODE_T, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_R, \
     SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, \
     SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_1, SDL_SCANCODE_2, SDL_SCANCODE_3, SDL_SCANCODE_4, \
-    SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT}
+    SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT, SDL_SCANCODE_GRAVE}
 static const int16_t k_def_kbo[BIND_KEY_COUNT] = KBO_KEY;
 static int16_t g_kbo_other[BIND_KEY_COUNT] = KBO_KEY, g_kbo_other_mod[BIND_KEY_COUNT][BIND_MODS];
 static bool g_kbo_on;  // g_bind_key is the keyboard-only layout's
@@ -203,13 +210,14 @@ void bind_load_face_buttons(int mode) {
 static const char *const k_ini[BIND_KEY_COUNT] = {
     "a", "b", "x", "y", "lstick", "rstick", "l", "r", "zl", "zr", "plus", "minus", "left", "up", "right", "down",
     "ls_up", "ls_down", "ls_left", "ls_right", "rs_up", "rs_down", "rs_left", "rs_right",
-    "beam_power", "beam_wave", "beam_ice", "beam_plasma", "menu_accept", "menu_back",
+    "beam_power", "beam_wave", "beam_ice", "beam_plasma", "menu_accept", "menu_back", "fast_forward",
 };
 static const char *const k_names[BIND_KEY_COUNT] = {
     "A", "B", "X", "Y", "Left stick press", "Right stick press", "L", "R", "ZL", "ZR", "Plus", "Minus",
     "D-pad Left", "D-pad Up", "D-pad Right", "D-pad Down", "Left stick Up", "Left stick Down", "Left stick Left",
     "Left stick Right", "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right",
     "X + D-pad Up", "X + D-pad Right", "X + D-pad Down", "X + D-pad Left", "Menus: accept", "Menus: back",
+    "Fast-forward",
 };
 // What the game's Dual Stick scheme does with each (its Options -> Controls -> View Controls page; the game's "Swap
 // Beam and Visor" option trades the d-pad's visors for the beams)
@@ -217,7 +225,7 @@ static const char *const k_actions[BIND_KEY_COUNT] = {
     "Shoot beam", "Jump", "Beam select (hold)", "Morph Ball", "Show a hint (Cheats tab)", "", "Jump", "Missile", "Lock on / scan (hold)",
     "Shoot beam (hold: charge)", "Map", "Pause menu", "X-Ray Visor", "Combat Visor", "Scan Visor", "Thermal Visor",
     "Move forward", "Move back", "Strafe left", "Strafe right", "Look up", "Look down", "Turn left", "Turn right",
-    "Power Beam", "Wave Beam", "Ice Beam", "Plasma Beam", "Confirm (A)", "Go back (B)",
+    "Power Beam", "Wave Beam", "Ice Beam", "Plasma Beam", "Confirm (A)", "Go back (B)", "Speeds the game up",
 };
 // controller buttons by position (origamirecomp.ini)
 static const char *const k_pad_ini[PADB_HOST_COUNT] = {
@@ -248,7 +256,7 @@ static const char *const k_actions_classic[BIND_KEY_COUNT] = {
     "Free look (hold)", "Lock on / scan (hold)", "Free look (hold)", "Map", "Pause menu", "Scan Visor", "Combat Visor",
     "X-Ray Visor", "Thermal Visor",
     "Move forward", "Move back", "Turn left", "Turn right", "Power Beam", "Ice Beam", "Plasma Beam", "Wave Beam",
-    "Power Beam", "Wave Beam", "Ice Beam", "Plasma Beam", "Confirm (A)", "Go back (B)",
+    "Power Beam", "Wave Beam", "Ice Beam", "Plasma Beam", "Confirm (A)", "Go back (B)", "Speeds the game up",
 };
 // The Origami King's, in the words of its own button guides and hints (ui.msbt Hud_Guide_*, hint.msbt, battle.msbt:
 // the table showed Metroid Prime's above, as TTYD's did - its issue #1); left blank where the game names none
@@ -256,7 +264,7 @@ static const char *const k_actions_origami[BIND_KEY_COUNT] = {
     "Jump / Confirm", "Hammer / Back", "Ask Olivia", "Cheer (in battle)", "", "", "Sea Chart, Prof.'s Notes",
     "Reset View", "", "Throw Confetti, Boost", "Menu", "Help", "", "", "", "Dig",
     "Move", "Move", "Move", "Move", "", "", "", "",
-    "", "", "", "", "Confirm (A)", "Go back (B)",
+    "", "", "", "", "Confirm (A)", "Go back (B)", "Speeds the game up",
 };
 const char *bind_input_action(int slot) {
     if (slot < 0 || slot >= BIND_KEY_COUNT) return "";
@@ -362,8 +370,10 @@ int bind_label_family(void) {
 static void result(int kind, int dev, int slot, int other);
 
 void bind_reset(int dev) {  // (the controller's: those of the face buttons setting)
-    if (dev == BIND_DEV_PAD) for (int i = 0; i < BIND_PAD_COUNT; i++) g_bind_pad[i] = def_pad(i);
-    else memcpy(g_bind_key, def_keys(), sizeof g_bind_key), memset(g_bind_key_mod, 0, sizeof g_bind_key_mod);
+    if (dev == BIND_DEV_PAD) {
+        for (int i = 0; i < BIND_PAD_COUNT; i++) g_bind_pad[i] = def_pad(i);
+        g_bind_ff_pad = DEF_FF_PAD;
+    } else memcpy(g_bind_key, def_keys(), sizeof g_bind_key), memset(g_bind_key_mod, 0, sizeof g_bind_key_mod);
     LOG("[input] %s bindings reset to the defaults\n", dev == BIND_DEV_PAD ? "controller" : g_kbo_on ? "keyboard-only" : "keyboard");
     result(5, dev, -1, -1);
 }
@@ -376,6 +386,7 @@ static bool keys_default(const int16_t *t, int16_t (*mods)[BIND_MODS], const int
 }
 
 bool bind_is_default_slot(int dev, int slot) {
+    if (dev == BIND_DEV_PAD && slot == BIND_FAST_FORWARD) return g_bind_ff_pad == DEF_FF_PAD;
     if (dev == BIND_DEV_PAD) return g_bind_pad[slot] == def_pad(slot);
     return keys_default(g_bind_key, g_bind_key_mod, def_keys(), slot);
 }
@@ -383,7 +394,7 @@ bool bind_is_default_slot(int dev, int slot) {
 bool bind_is_default(int dev) {
     for (int i = 0; i < (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT); i++)
         if (!bind_is_default_slot(dev, i)) return false;
-    return true;
+    return dev != BIND_DEV_PAD || g_bind_ff_pad == DEF_FF_PAD;
 }
 
 
@@ -402,7 +413,7 @@ static void result(int kind, int dev, int slot, int other) {
 }
 
 void bind_capture_begin(int dev, int slot) {
-    if (slot < 0 || slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT)) return;
+    if (slot < 0 || (slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT) && slot != BIND_FAST_FORWARD)) return;
     SDL_LockSpinlock(&cap_lock);
     cap_nheld = cap_nbest = 0;
     SDL_UnlockSpinlock(&cap_lock);
@@ -478,6 +489,12 @@ int bind_last_result(int *dev, int *slot, int *other, int *serial) {
 
 // Bind `host` to `slot`; an input already on `host` takes the slot's old binding (swap).
 static void assign(int dev, int slot, int host) {
+    if (dev == BIND_DEV_PAD && slot == BIND_FAST_FORWARD) {  // (its own button: no swap - a game button may share it)
+        g_bind_ff_pad = (int16_t)host;
+        LOG("[input] controller %s -> %s\n", k_names[slot], host >= 0 && host < PADB_HOST_COUNT ? k_pad_ini[host] : "none");
+        result(1, dev, slot, -1);
+        return;
+    }
     int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key;
     int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT, other = -1;
     for (int i = 0; i < n; i++)
@@ -517,7 +534,10 @@ static void assign_keys(int slot, const int *keys, int n) {
 }
 
 void bind_reset_slot(int dev, int slot) {
-    if (slot < 0 || slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT) || bind_is_default_slot(dev, slot)) return;
+    bool ff_pad = dev == BIND_DEV_PAD && slot == BIND_FAST_FORWARD;
+    if (slot < 0 || (slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT) && !ff_pad) ||
+        bind_is_default_slot(dev, slot)) return;
+    if (ff_pad) { assign(dev, slot, DEF_FF_PAD); return; }
     if (dev == BIND_DEV_PAD) { assign(dev, slot, def_pad(slot)); return; }
     int k = def_keys()[slot];
     if (k) { assign_keys(slot, &k, 1); return; }
@@ -629,6 +649,10 @@ bool bind_settings_load(const char *key, const char *val) {
         if (!logged++) LOG("[input] keyboard bindings from before the shooter layout: the new defaults instead\n");
         return true;
     }
+    if (pad && !strcmp(key + 9, k_ini[BIND_FAST_FORWARD])) {
+        g_bind_ff_pad = !strcmp(val, "none") ? -1 : (int16_t)bind_pad_from_name(val);
+        return true;
+    }
     for (int i = 0; i < (pad ? BIND_PAD_COUNT : BIND_KEY_COUNT); i++) {
         if (strcmp(key + 9, k_ini[i])) continue;
         if (pad) {
@@ -662,6 +686,9 @@ void bind_settings_save(void (*put)(void *ctx, const char *fmt, ...), void *ctx)
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (g[i] != k_def_gc[i] && g[i] >= 0 && g[i] < PADB_HOST_COUNT)
             put(ctx, "bind_gc_%s = %s\n", k_ini[i], k_pad_ini[g[i]]);
+    if (g_bind_ff_pad != DEF_FF_PAD)
+        put(ctx, "bind_pad_%s = %s\n", k_ini[BIND_FAST_FORWARD],
+            g_bind_ff_pad >= 0 && g_bind_ff_pad < PADB_HOST_COUNT ? k_pad_ini[g_bind_ff_pad] : "none");
     put(ctx, "bind_keys = fps\n");
     save_keys(put, ctx, "key", km_keys(), km_mods(), k_def_key, 0, BIND_PLAY_KEY_COUNT);
     save_keys(put, ctx, "key", g_bind_key, g_bind_key_mod, k_def_key, BIND_PLAY_KEY_COUNT, BIND_KEY_COUNT);  // (menu keys)

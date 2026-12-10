@@ -44,14 +44,16 @@ static void cell(int dev, int slot, int fam, int cap_dev, int cap_slot, int ms_l
         if (n) snprintf(lbl, sizeof lbl, "%s  ...  %d##%d_%d", keys_name(k, n, keys, sizeof keys), secs, dev, slot);
         else snprintf(lbl, sizeof lbl, "Hold a key or keys...  %d##%d_%d", secs, dev, slot);
     } else
-        snprintf(lbl, sizeof lbl, "%s##%d_%d", dev == BIND_DEV_PAD ? bind_pad_label(g_bind_pad[slot], fam) :
+        snprintf(lbl, sizeof lbl, "%s##%d_%d", dev == BIND_DEV_PAD ? bind_pad_label(bind_pad_host(slot), fam) :
                                                bind_key_combo_name(slot, keys, sizeof keys), dev, slot);
     // changed from the default: orange text; the same button / keys on two inputs (a hand-edited origamirecomp.ini): red
     // (the keyboard's menu keys are a set of their own: Space jumping in play and accepting in menus is no clash)
     bool menu_slot = dev == BIND_DEV_KEY && slot >= BIND_PLAY_KEY_COUNT;
     int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : menu_slot ? BIND_KEY_COUNT : BIND_PLAY_KEY_COUNT, pushed = 0;
     bool dup = false;
-    // (two defaults on one button aren't a clash: the GameCube layout's L is the Switch's ZL and L, its R ZR and R)
+    // (two defaults on one button aren't a clash: the GameCube layout's L is the Switch's ZL and L, its R ZR and R;
+    // fast-forward's controller button may be a game button's too - the right stick's press, which the game doesn't use)
+    if (dev == BIND_DEV_PAD && slot == BIND_FAST_FORWARD) n = 0;
     for (int i = menu_slot ? BIND_PLAY_KEY_COUNT : 0; i < n; i++)
         dup |= i != slot && bind_slot_used(i) && (dev == BIND_DEV_PAD ? g_bind_pad[i] == g_bind_pad[slot] && g_bind_pad[slot] > -1 &&
                                                        !(bind_is_default_slot(dev, i) && bind_is_default_slot(dev, slot))
@@ -186,11 +188,11 @@ extern "C" void controls_bindings_draw(float scale) {
         seen_serial = serial;
         char now[96] = "", other[96] = "";
         if (rslot >= 0) {
-            if (rdev == BIND_DEV_PAD) snprintf(now, sizeof now, "%s", bind_pad_label(g_bind_pad[rslot], fam));
+            if (rdev == BIND_DEV_PAD) snprintf(now, sizeof now, "%s", bind_pad_label(bind_pad_host(rslot), fam));
             else bind_key_combo_name(rslot, now, sizeof now);
         }
         if (rother >= 0) {
-            if (rdev == BIND_DEV_PAD) snprintf(other, sizeof other, "%s", bind_pad_label(g_bind_pad[rother], fam));
+            if (rdev == BIND_DEV_PAD) snprintf(other, sizeof other, "%s", bind_pad_label(bind_pad_host(rother), fam));
             else bind_key_combo_name(rother, other, sizeof other);
         }
         if (kind == 5) snprintf(msg, sizeof msg, "%s bindings reset to the defaults.", rdev == BIND_DEV_PAD ? "Controller"
@@ -233,7 +235,7 @@ extern "C" void controls_bindings_draw(float scale) {
                                     BIND_MINUS, BIND_UP, BIND_DOWN, BIND_LEFT, BIND_RIGHT, BIND_LSTICK, BIND_RSTICK,
                                     BIND_LS_UP, BIND_LS_DOWN, BIND_LS_LEFT, BIND_LS_RIGHT, BIND_RS_UP, BIND_RS_DOWN,
                                     BIND_RS_LEFT, BIND_RS_RIGHT, BIND_BEAM_POWER, BIND_BEAM_WAVE, BIND_BEAM_ICE,
-                                    BIND_BEAM_PLASMA, BIND_MENU_ACCEPT, BIND_MENU_BACK};
+                                    BIND_BEAM_PLASMA, BIND_MENU_ACCEPT, BIND_MENU_BACK, BIND_FAST_FORWARD};
         for (int slot : order) {
             if (!bind_slot_used(slot)) continue;  // (Metroid Prime's beam keys)
             ImGui::TableNextRow();
@@ -244,7 +246,7 @@ extern "C" void controls_bindings_draw(float scale) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", bind_input_action(slot));
             ImGui::TableNextColumn();
-            if (slot < BIND_PAD_COUNT) cell(BIND_DEV_PAD, slot, fam, cd, cs, ms);
+            if (slot < BIND_PAD_COUNT || slot == BIND_FAST_FORWARD) cell(BIND_DEV_PAD, slot, fam, cd, cs, ms);
             else ImGui::TextDisabled(slot < BIND_RS_UP ? "Left stick" : slot < BIND_BEAM_POWER ? "Right stick" :
                                      slot < BIND_MENU_ACCEPT ? "X held, then the d-pad" :
                                      slot == BIND_MENU_ACCEPT ? "The button labeled A" : "The button labeled B");
@@ -269,7 +271,9 @@ extern "C" void controls_bindings_draw(float scale) {
                         "and go back in every menu (%s and %s now; Enter and Esc work there too). On a controller, menus "
                         "go by the buttons labeled A and B (as Face buttons places them). The in-game menu always opens "
                         "with F1, or both of the controller's sticks pressed in, Back + Start held together, or its Home / "
-                        "Guide button - so this page can't be locked out. The game's button icons follow the bindings.",
+                        "Guide button - so this page can't be locked out. The game's button icons follow the bindings. "
+                        "Fast-forward works anywhere while it's held (or, with Gameplay's Fast-forward: Press to turn on "
+                        "and off, from one press to the next); its speed is on the Gameplay tab.",
                         bind_key_label(g_bind_key[BIND_MENU_ACCEPT]), bind_key_label(g_bind_key[BIND_MENU_BACK]));
     ImGui::PopTextWrapPos();
 }

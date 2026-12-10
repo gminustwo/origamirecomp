@@ -1258,8 +1258,16 @@ static void *renderer_tick(void *arg) {
     int speakers = g_settings.speakers, since = 0;
     Drain drain = {0};
     while (!r->quit) {
-        bool timed = !r->stream;
-        if (r->stream) {
+        // Fast-forward (runtime/hle/game.c game_ff_frame): the game's sound keeps its pace - its frames rendered that
+        // many times as often, by the clock (as fast as it goes: 16 times), so its voices end as soon in the game's
+        // time as they would at its own speed. Played at the device's speed they'd pile up that many times as deep
+        // (voices never freed - LARECOMP_NO_AUDIO - ran a pool out and crashed a test run, 2026-12-03). The device gets
+        // what it can take, the rest is dropped: the sound keeps up in snatches.
+        extern _Atomic int g_game_turbo;
+        int ff = g_game_turbo;
+        if (ff >= 16) ff = 16;
+        bool timed = !r->stream || ff;
+        if (r->stream && !ff) {
             // (the device looked at once a second: a lock each time, and a change can wait that long)
             if (speakers != g_settings.speakers || ++since >= 200) speakers = g_settings.speakers, since = 0, renderer_speakers(r);
             int fb = r->out_ch * (int)sizeof(float);  // (bytes a frame)
@@ -1271,7 +1279,8 @@ static void *renderer_tick(void *arg) {
             uint64_t t = now.tv_sec * 1000000000ull + now.tv_nsec;
             if (!next) next = t;
             if (next > t) { struct timespec ts = {0, (long)(next - t)}; nanosleep(&ts, NULL); }
-            next += (uint64_t)N * 1000000000ull / r->sample_rate;
+            next += (uint64_t)N * 1000000000ull / r->sample_rate / (uint64_t)(ff > 1 ? ff : 1);
+            if (ff && next + 50000000ull < t) next = t;  // (behind by more than 50 ms: no burst to catch up)
         }
         pthread_mutex_lock(&r->lock);
         bool playing = r->state == 0;
@@ -1282,7 +1291,7 @@ static void *renderer_tick(void *arg) {
             memset(sink, 0, (size_t)N * 6 * sizeof(float));
         }
         pthread_mutex_unlock(&r->lock);
-        if (r->stream) {
+        if (r->stream && (!ff || SDL_GetAudioStreamQueued(r->stream) < target * r->out_ch * (int)sizeof(float))) {
             speaker_layout(sink, out, r->out_ch, N);
             apply_gain(r->stream);
             SDL_PutAudioStreamData(r->stream, out, (int)(N * r->out_ch * sizeof(float)));

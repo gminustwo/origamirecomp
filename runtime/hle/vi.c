@@ -12,11 +12,15 @@ uint64_t g_native_window;
 
 static void *vsync_thread(void *arg) {
     (void)arg;
-    const uint64_t period = 16666667;
-    plat_thread_realtime(period);
+    const uint64_t vsync = 16666667;
+    plat_thread_realtime(vsync);
     plat_thread_perf_core(PLAT_PERF_VSYNC);
     uint64_t next = plat_now_ns();
     for (;;) {
+        // (fast-forward, runtime/hle/game.c game_ff_frame: its speed times as often - unpaced, every quarter ms)
+        extern _Atomic int g_game_turbo;
+        int ff = g_game_turbo;
+        uint64_t period = !ff ? vsync : ff >= 1000 ? 250000 : vsync / (uint64_t)ff;
         next += period;
         plat_sleep_until_ns(next);
         uint64_t now = plat_now_ns();
