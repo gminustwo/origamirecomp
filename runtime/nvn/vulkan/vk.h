@@ -50,6 +50,8 @@ typedef struct {
     bool qsparse;       // the queue binds sparse memory (VK_QUEUE_SPARSE_BINDING_BIT)
     bool depth_clamp;    // the device clamps depth (VkPhysicalDeviceFeatures depthClamp, enabled): exec.c
     bool dmabuf_import;  // the guest heap as dma-bufs in a sparse buffer (exec.c gmem_import_dmabuf)
+    bool sparse_residency;  // ... with only the pieces holding the game's memory pools bound (sparseResidencyBuffer,
+                            // unbound reads zero: residencyNonResidentStrict) - exec.c gmem_pieces_sync
     uint64_t max_alloc;  // largest single allocation / buffer (maxMemoryAllocationSize, maxBufferSize)
     uint64_t max_sbuf_range;  // largest storage buffer descriptor range (maxStorageBufferRange: 4 GB - 1 on NVIDIA)
     bool output_layer;  // vertex shaders may write gl_Layer (shaderOutputLayer)
@@ -183,6 +185,9 @@ void vk_astc_gpu_dispatch(VkCommandBuffer cb, uint64_t in_off, uint64_t out_off,
                           uint32_t bh, bool srgb);  // offsets from the span's start
 void vk_astc_gpu_stage(VkCommandBuffer cb, VkSpan from, VkSpan to, uint64_t size);  // blocks -> GPU scratch, then decode
 void vk_astc_gpu_barrier(VkCommandBuffer cb);  // the dispatches' texels -> the copies that read them
+bool vk_bc7_gpu_ready(void);  // ASTC kept as BC7: the encoder (false: RGBA8, as before)
+void vk_bc7_gpu_bind(VkCommandBuffer cb, VkBuffer buf, uint64_t off, uint64_t size);  // after the decoder's dispatches
+void vk_bc7_gpu_dispatch(VkCommandBuffer cb, uint64_t in_off, uint64_t out_off, uint32_t w, uint32_t h);  // one level
 void vk_astc_gpu_selftest(void);  // LARECOMP_ASTC_SELFTEST
 void vk_astc_gpu_check_note(const uint8_t *blocks, uint32_t w, uint32_t h, uint32_t bw, uint32_t bh, bool srgb);
 void vk_astc_gpu_check_run(void);  // LARECOMP_ASTC_CHECK: after a present
@@ -210,6 +215,10 @@ typedef struct TexBackend {
     uint32_t pending_w, pending_h, pending_stride;
     uint8_t astc_bw, astc_bh;  // ASTC without GPU support: decoded to RGBA8 on upload (runtime/nvn/astc.c)
     bool astc_srgb;
+    bool astc_bc7;       // ASTC kept as BC7: decoded, then encoded again on the GPU (astc_gpu.c; textures.c astc_as_bc7)
+    bool astc_no_bc7;    // ... not for this one: the CPU decoder took it, or the GPU writes into it (RGBA8, as before)
+    uint8_t mem_kind;    // its memory counted in vk_tex_bytes[mem_kind] (textures.c): 0 as the game has it, 1 ASTC
+    uint64_t mem_bytes;  // decoded to RGBA8, 2 a render target, 3 ASTC as BC7
     uint8_t *sparse;     // sparse textures: their bytes gathered from the virtual pool's mapped pages
     uint32_t sparse_gen; // the pool's mapping generation those bytes reflect
     uint64_t sparse_hot; // (no write tracking) looked at closely at every check until this frame: the mapping just changed

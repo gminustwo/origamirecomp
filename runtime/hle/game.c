@@ -72,13 +72,15 @@ int rt_known_patch(uint64_t addr, uint32_t word) {
     return 0;
 }
 
+extern _Atomic int g_game_turbo;  // (fast-forward's speed: game_ff_frame below)
 int rt_mod(int id) {
     static _Atomic int seen;  // (each mod's first look, logged: the game reached that code)
     int on;
     extern uint32_t mods_code_mask(void);
     switch (id) {
+    // (fast-forward: the game's own 30 FPS stepping, whatever the setting - game_ff_frame)
     case MOD_FPS60:
-    case MOD_FPS_FREE: on = game_frame_rate() >= 60; break;
+    case MOD_FPS_FREE: on = game_frame_rate() >= 60 && !g_game_turbo; break;
     default: return 0;
     }
     if (mods_code_mask() & (1u << id)) on = 1;  // (a mod folder's code patches)
@@ -452,8 +454,60 @@ static void motion_option_frame(void) {
 // few periods starts the schedule over instead of rushing to catch up. The present is also the game's one known
 // per-frame point on its own thread: the mods' Atmosphere cheats run there (runtime/hle/atmocheats.c).
 static void ui_side_pieces_frame(void);  // (the 2D pieces moved to the window's right side: below)
+// Fast-forward (Gameplay tab; its binding on the Controls tab: the right stick's press, ` on the keyboard): while it's
+// held - or from one press to the next, with Fast-forward: Press - the game's frames come g_settings.ff_speed times
+// as often (0: as fast as the computer goes), game_pace_present's deadline and the display's vsync (runtime/hle/vi.c,
+// which the game's frame loop waits for) both sooner. The game steps its world by the 60 Hz vsyncs since its last
+// frame, truncated (tools/patches.py VARIANTS) and held to at least 2 at its own 30 FPS: frames come sooner, the steps
+// stay 2, and it all goes that much faster - walking, animations, the scripts' waits, text. At 60 FPS and above (the
+// 60 FPS mod lets the step go below 2) frames sooner than a vsync stepped 0 - the world stood still (LARECOMP_LOG_STEPS,
+// 120 FPS): so fast-forward runs the game at its own 30 FPS whatever the setting (rt_mod: both frame-rate mods off),
+// its frames speed times 30 a second. Not on the start screen, nor while the overlay menu is up. Measured unpaced
+// (2026-12-09, this port's dev PC): ~100 fps in Toad Town drawing everything (3x), 500-650 in the opening's lighter
+// scenes.
+// With it on, A held repeats (input.c fill_state): text goes by without pressing A for every line.
+_Atomic int g_game_turbo;  // fast-forward's speed now: 0 off, else times the game's own (FF_UNPACED: unpaced)
+#define FF_UNPACED 1000
+static void game_ff_frame(void) {
+    extern bool input_ff_held(void);  // runtime/hle/input.c: the binding held (not while the overlay menu is up)
+    extern bool menu_input_captured(void);
+    bool held = !g_start_screen && input_ff_held();
+    static bool was_held, toggled;
+    if (!g_settings.ff_toggle) toggled = false;
+    else if (held && !was_held) toggled = !toggled;
+    was_held = held;
+    if (menu_input_captured() || g_start_screen) toggled = false;
+    bool on = g_settings.ff_toggle ? toggled : held;
+    int speed = !on ? 0 : g_settings.ff_speed <= 0 ? FF_UNPACED : g_settings.ff_speed;
+    static uint64_t since, frames;
+    if (speed) frames++;
+    if (speed == g_game_turbo) return;
+    static int nlog;
+    if (nlog < 400) {
+        nlog++;
+        if (!g_game_turbo) {
+            since = plat_now_ns(), frames = 0;
+            char sp[16];
+            snprintf(sp, sizeof sp, "%dx", speed);
+            LOG("[ff] fast-forward on (%s, %s) in %s\n", speed == FF_UNPACED ? "as fast as it goes" : sp,
+                g_settings.ff_toggle ? "pressed" : "held", game_level_name());
+        } else if (!speed) {
+            double secs = (plat_now_ns() - since) / 1e9;
+            LOG("[ff] fast-forward off after %.1f s: %llu frames, %.0f a second\n", secs, (unsigned long long)frames,
+                secs > 0 ? frames / secs : 0.0);
+        } else LOG("[ff] fast-forward speed %d\n", speed);
+        if (nlog == 400) LOG("[ff] (no more lines about fast-forward)\n");
+    }
+    g_game_turbo = speed;
+}
+
 void game_pace_present(int interval) {
     static int once;
+    game_ff_frame();
+    {   extern void movie_skip_frame(uint64_t buttons);  // runtime/hle/movie.c: Start or A ends a movie playing
+        extern _Atomic uint64_t g_input_buttons;
+        movie_skip_frame(g_input_buttons);
+    }
     if (!once++) {
         extern KThread *kernel_current_thread(void);
         KThread *t = kernel_current_thread();
@@ -493,7 +547,9 @@ void game_pace_present(int interval) {
             }
         }
     }
-    uint64_t period = fps > 60 ? (uint64_t)(1e9 / fps) : (uint64_t)(1e9 * (interval > 0 ? interval : 1) / 60);
+    int ff = g_game_turbo;  // (fast-forward: game_ff_frame - the game's own 30 FPS, two vsyncs a frame, speed times as often)
+    uint64_t period = fps > 60 && !ff ? (uint64_t)(1e9 / fps) : (uint64_t)(1e9 * (interval > 0 ? interval : 1) / 60);
+    if (ff) period = ff >= FF_UNPACED ? 0 : (uint64_t)(2e9 / 60) / (uint64_t)ff;
     uint64_t now = plat_now_ns();
     if (!next || now > next + 4 * period) next = now;
     else plat_sleep_until_ns(next);
@@ -502,7 +558,7 @@ void game_pace_present(int interval) {
     g_blocked_ns += plat_now_ns() - now;
     next += period;
     g_ticks_total++;
-    g_sim_ns += period;
+    g_sim_ns += ff ? (uint64_t)(2e9 / 60) : period;  // (the game's time: fast-forward's frames are two vsyncs each)
 }
 
 // Cutscene skipping (LARECOMP_SKIP_CINEMATICS): not hooked yet

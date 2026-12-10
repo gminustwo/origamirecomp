@@ -33,6 +33,8 @@ Settings g_settings = {
     .achievements = false,  // (off until the player turns them on: no popups over the game)
     .deadzone = {0.05f, 0.05f},
     .movie_audio = true,
+    .skip_movies = true,
+    .ff_speed = 4,
     .show_fps = false,
     .frame_rate = 30,
     .vsync = true,
@@ -235,6 +237,11 @@ void settings_load(void) {
         else if (!strcmp(key, "left_stick_straight"))
             g_settings.straight_deg = atoi(val) < 0 ? 0 : atoi(val) > STRAIGHT_MAX ? STRAIGHT_MAX : atoi(val);
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
+        else if (!strcmp(key, "skip_movies")) g_settings.skip_movies = atoi(val) != 0;
+        else if (!strcmp(key, "fast_forward_speed")) {
+            int v = atoi(val);
+            g_settings.ff_speed = v <= 0 ? 0 : v < FF_SPEED_MIN ? FF_SPEED_MIN : v > FF_SPEED_MAX ? FF_SPEED_MAX : v;
+        } else if (!strcmp(key, "fast_forward_toggle")) g_settings.ff_toggle = atoi(val) != 0;
         else if (!strcmp(key, "show_fps")) g_settings.show_fps = atoi(val) != 0;
         else if (!strcmp(key, "game_fps")) {
             int f = atoi(val);
@@ -326,6 +333,8 @@ void settings_load(void) {
             if (!strcmp(val, "dlss")) g_settings.dlss = true;
         }
         else if (!strcmp(key, "dlss")) g_settings.dlss = atoi(val) != 0;
+        else if (!strcmp(key, "compact_textures"))
+            g_settings.compact_textures = !strcmp(val, "on") ? COMPACT_TEX_ON : !strcmp(val, "off") ? COMPACT_TEX_OFF : COMPACT_TEX_AUTO;
         else if (!strcmp(key, "renderer"))
             g_settings.renderer = !strcmp(val, "vulkan") ? RENDERER_VULKAN : !strcmp(val, "opengl") ? RENDERER_OPENGL : RENDERER_AUTO;
         else if (!strcmp(key, "aniso")) { int a = atoi(val); g_settings.aniso = a >= 16 ? 16 : a >= 8 ? 8 : a >= 4 ? 4 : a >= 2 ? 2 : 0; }
@@ -440,6 +449,8 @@ static void write_settings(void *o) {
     put(o, "deadzone_left = %.2f\ndeadzone_right = %.2f\n", g_settings.deadzone[0], g_settings.deadzone[1]);
     put(o, "left_stick_straight = %d\n", g_settings.straight_deg);
     put(o, "movie_audio = %d\n", g_settings.movie_audio);
+    put(o, "skip_movies = %d\nfast_forward_speed = %d\nfast_forward_toggle = %d\n", g_settings.skip_movies,
+        g_settings.ff_speed, g_settings.ff_toggle);
     put(o, "show_fps = %d\n", g_settings.show_fps);
     put(o, "game_fps = %d\n", g_settings.frame_rate);
     {
@@ -485,6 +496,8 @@ static void write_settings(void *o) {
         put(o, "upscaler = %s\nfsr_sharpness = %d\n", u >= 0 && u <= UPSCALE_AREA ? up[u] : "fsr1", g_settings.fsr_sharpness);
     }
     put(o, "dlss = %d\n", g_settings.dlss);
+    put(o, "compact_textures = %s\n", g_settings.compact_textures == COMPACT_TEX_ON ? "on"
+                                      : g_settings.compact_textures == COMPACT_TEX_OFF ? "off" : "auto");
     put(o, "renderer = %s\n", g_settings.renderer == RENDERER_VULKAN ? "vulkan" : g_settings.renderer == RENDERER_OPENGL ? "opengl" : "auto");
     put(o, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : g_settings.antialias == AA_FXAA ? "fxaa" : "off");
     put(o, "aniso = %d\n", g_settings.aniso);

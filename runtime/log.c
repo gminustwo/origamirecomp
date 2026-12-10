@@ -854,6 +854,11 @@ void log_start_lines(const char *how) {
     bool have_dir = exe_dir(dir, sizeof dir);
     snprintf(probe, sizeof probe, "%s/../Makefile", dir);
     bool source = have_dir && file_exists(probe);
+#if defined(__linux__) && !defined(__ANDROID__)
+    // an AppImage: its own folder, not the read-only mount it runs from (/tmp/.mount_*, which says "FUSE": issue #3)
+    const char *ai = getenv("APPIMAGE"), *ai_slash = ai ? strrchr(ai, '/') : NULL;
+    if (ai_slash && ai_slash > ai) snprintf(dir, sizeof dir, "%.*s", (int)(ai_slash - ai), ai), have_dir = true;
+#endif
 #if defined(__ANDROID__)
     snprintf(package, sizeof package, "the APK");
 #elif defined(__APPLE__)
@@ -890,6 +895,56 @@ void log_start_lines(const char *how) {
     fprintf(stderr, "[pc] CPU %s; memory %lld MB, %lld MB free\n", cpu, total, free_mb);
 }
 
+// ---------------------------------------------------------------- GPU memory
+// (Linux, amdgpu) VRAM and GTT in use, from the card's sysfs files. GTT is the GPU's share of system memory (8 GB on
+// a Steam Deck, whose 1 GB of VRAM leaves textures there too): running out of it ends in "Not enough memory for
+// command submission" (issue #3), which only the kernel's log said before.
+static unsigned g_gpu_vendor, g_gpu_device;
+void log_gpu_pci(unsigned vendor, unsigned device) { g_gpu_vendor = vendor, g_gpu_device = device; }
+static const char *(*g_gpu_mem_fn)(void);
+void log_gpu_memory_source(const char *(*fn)(void)) { g_gpu_mem_fn = fn; }
+
+#if defined(__linux__) && !defined(__ANDROID__)
+static unsigned long long sys_number(const char *dir, const char *name, int base) {
+    char p[160], b[64] = "";
+    snprintf(p, sizeof p, "%s/%s", dir, name);
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    if (!fgets(b, sizeof b, f)) b[0] = 0;
+    fclose(f);
+    return strtoull(b, NULL, base);
+}
+#endif
+
+const char *log_gpu_memory(void) {
+    static char out[160];
+    out[0] = 0;
+#if defined(__linux__) && !defined(__ANDROID__)
+    static char dir[96];
+    static int found = -1;
+    if (found < 0) {
+        found = 0;
+        for (int i = 0; i < 16 && !found; i++) {
+            char d[96], p[160];
+            snprintf(d, sizeof d, "/sys/class/drm/card%d/device", i);
+            snprintf(p, sizeof p, "%s/mem_info_gtt_total", d);
+            if (access(p, R_OK)) continue;
+            if (g_gpu_vendor && (sys_number(d, "vendor", 16) != g_gpu_vendor || sys_number(d, "device", 16) != g_gpu_device))
+                continue;
+            snprintf(dir, sizeof dir, "%s", d);
+            found = 1;
+        }
+    }
+    if (found)
+        snprintf(out, sizeof out, "VRAM %llu of %llu MB, GTT %llu of %llu MB", sys_number(dir, "mem_info_vram_used", 10) >> 20,
+                 sys_number(dir, "mem_info_vram_total", 10) >> 20, sys_number(dir, "mem_info_gtt_used", 10) >> 20,
+                 sys_number(dir, "mem_info_gtt_total", 10) >> 20);
+#else
+    (void)g_gpu_vendor, (void)g_gpu_device;
+#endif
+    return out;
+}
+
 // ---------------------------------------------------------------- [perf]
 // Every 30 s of presented frames: the frame rate, the average and worst time between frames, how many took over
 // 25 ms and over 100 ms, and memory. (The presenter's thread: runtime/nvn/vulkan/device.c, each frame.)
@@ -910,8 +965,10 @@ void log_frame_presented(void) {
     if (now - since < 30.0) return;
     long long total, free_mb, used;
     memory_mb(&total, &free_mb, &used);
+    const char *gpu = log_gpu_memory(), *ours = g_gpu_mem_fn ? g_gpu_mem_fn() : "";
     fprintf(stderr, "[perf] %.1f fps over %.0f s: frames %.1f ms on average, worst %.0f ms, %u over 25 ms, %u over "
-            "100 ms; memory: OrigamiRecomp %lld MB, %lld MB of %lld MB free\n", frames / (now - since), now - since,
-            frames ? sum / frames * 1000.0 : 0.0, worst * 1000.0, over25, over100, used, free_mb, total);
+            "100 ms; memory: OrigamiRecomp %lld MB, %lld MB of %lld MB free%s%s%s%s\n", frames / (now - since), now - since,
+            frames ? sum / frames * 1000.0 : 0.0, worst * 1000.0, over25, over100, used, free_mb, total,
+            gpu[0] ? "; GPU memory: " : "", gpu, ours[0] ? "; Vulkan: " : "", ours);
     since = now, worst = sum = 0, frames = over25 = over100 = 0;
 }

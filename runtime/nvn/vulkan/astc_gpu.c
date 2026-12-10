@@ -5,11 +5,15 @@
 // copied into the image. The shader is astc.c's astc_decode_block line by line, with its tables (astc_tables), so the
 // result is the same bytes (LARECOMP_ASTC_SELFTEST=<blocks> compares the two on random blocks of every footprint at
 // startup). LARECOMP_ASTC_CPU=1: the CPU decoder instead.
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "vk.h"
 #include "shaders.h"
+#define BCDEC_IMPLEMENTATION
+#define BCDEC_STATIC
+#include "../../../third_party/bcdec/bcdec.h"  // (LARECOMP_BC7_CHECK: the encoder's blocks decoded on the CPU)
 #include "../astc.h"
 #include "../maxwell/shader.h"
 
@@ -450,6 +454,322 @@ void vk_astc_gpu_barrier(VkCommandBuffer cb) {
     vkCmdPipelineBarrier2(cb, &di);
 }
 
+// ---- ASTC kept as BC7: the decoded texels encoded again, a quarter of their size
+// The game's textures are ASTC; a GPU without it held them as RGBA8 - 4 to 16 times the ASTC bytes: 2.8 GB of Toad
+// Town's 2.9 GB of textures, on a Steam Deck whose GPU shares 8 GB of system memory with everything else (issue #3).
+// Where the setting says so (textures.c astc_as_bc7) a second pass encodes the decoder's texels as BC7 blocks in the
+// same span, copied into a BC7 image: one invocation per 4x4 block, BC7 mode 6 (one region, RGBA endpoints of 7 bits
+// + a p-bit, 16 weights) - endpoints on the block's principal axis, then two least-squares refits of them for the
+// indices picked, each index the nearest of the colors the decoder makes (from the texel's place along the line, its
+// neighbors tried exactly: offline, the same as trying all of them). An opaque block mode 6 fits badly (the game's
+// red / green masks, whose channels change apart) tries mode 1 too: two regions in one of BC7's 64 shapes (P2 / A2:
+// bcdec's tables), the shape whose regions best lie on lines (ranked from the block's sums) fitted the same way, 8
+// weights. Offline on the decoded textures of the way to Toad Town (the same steps in C, decoded by bcdec): every
+// texture 43 dB or better (mode 6 alone: the masks at 30-39 dB). On the Deck Toad Town's load waits ~0.45 s per step
+// for it instead of ~0.2 (ranking all 64 shapes by fitting both regions: ~1.2 s); LARECOMP_BC7_MODE1=0: mode 6
+// alone (~0.3 s). LARECOMP_ASTC_CHECK=<n> LARECOMP_BC7_CHECK=1: the first n ASTC levels encoded again after a present,
+// decoded by bcdec, their error logged ("[astc] BC7 check").
+static const char *const bc7_glsl =
+    "#version 450\n"
+    "layout(local_size_x = 64) in;\n"
+    "layout(std430, set = 0, binding = 0) buffer Span { uint d[]; };\n"
+    // in: the level's first texel, out: its first block's first word (both 4-byte units from the span's start)
+    "layout(push_constant) uniform Pc { uint in_off, out_off, w, h, bx, nblk, opts; } pc;\n"
+    "const int W4[16] = int[16](0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64);\n"
+    "vec4 X[16];\n"
+    "void quantize(vec4 e, out ivec4 q, out int pb) {\n"
+    "    float best = 1e30;\n"
+    "    q = ivec4(0); pb = 0;\n"
+    "    for (int p = 0; p < 2; p++) {\n"
+    "        ivec4 t = clamp(ivec4(floor((e - float(p)) * 0.5 + 0.5)), ivec4(0), ivec4(127));\n"
+    "        vec4 dd = vec4(t * 2 + p) - e;\n"
+    "        float err = dot(dd, dd);\n"
+    "        if (err < best) { best = err; q = t; pb = p; }\n"
+    "    }\n"
+    "}\n"
+    "float pick(ivec4 E0, ivec4 E1, inout int idx[16]) {\n"
+    "    vec4 dv = vec4(E1 - E0);\n"
+    "    float dd = dot(dv, dv), tot = 0.0;\n"
+    "    for (int i = 0; i < 16; i++) {\n"
+    "        int k0 = dd > 0.0 ? clamp(int(dot(X[i] - vec4(E0), dv) / dd * 15.0 + 0.5), 0, 15) : 0;\n"
+    "        float best = 1e30; int bk = k0;\n"
+    "        for (int k = max(k0 - 1, 0); k <= min(k0 + 1, 15); k++) {\n"
+    "            vec4 e = vec4(((64 - W4[k]) * E0 + W4[k] * E1 + 32) >> 6) - X[i];\n"
+    "            float err = dot(e, e);\n"
+    "            if (err < best) { best = err; bk = k; }\n"
+    "        }\n"
+    "        idx[i] = bk; tot += best;\n"
+    "    }\n"
+    "    return tot;\n"
+    "}\n"
+    "const uint P2[64] = uint[64](0xCCCCu,0x8888u,0xEEEEu,0xECC8u,0xC880u,0xFEECu,0xFEC8u,0xEC80u,0xC800u,0xFFECu,0xFE80u,0xE800u,0xFFE8u,0xFF00u,0xFFF0u,0xF000u,0xF710u,0x008Eu,0x7100u,0x08CEu,0x008Cu,0x7310u,0x3100u,0x8CCEu,0x088Cu,0x3110u,0x6666u,0x366Cu,0x17E8u,0x0FF0u,0x718Eu,0x399Cu,0xAAAAu,0xF0F0u,0x5A5Au,0x33CCu,0x3C3Cu,0x55AAu,0x9696u,0xA55Au,0x73CEu,0x13C8u,0x324Cu,0x3BDCu,0x6996u,0xC33Cu,0x9966u,0x0660u,0x0272u,0x04E4u,0x4E40u,0x2720u,0xC936u,0x936Cu,0x39C6u,0x639Cu,0x9336u,0x9CC6u,0x817Eu,0xE718u,0xCCF0u,0x0FCCu,0x7744u,0xEE22u);\n"
+    "const int A2[64] = int[64](15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 2, 8, 2, 2, 8, 8, 15, 2, 8, 2, 2, 8, 8, 2, 2, 15, 15, 6, 8, 2, 8, 15, 15, 2, 8, 2, 2, 2, 15, 15, 6, 6, 2, 6, 8, 15, 15, 2, 2, 15, 15, 15, 15, 15, 2, 2, 15);\n"
+    "const int W3[8] = int[8](0, 9, 18, 27, 37, 46, 55, 64);\n"
+    "struct Ends1 { ivec3 q0, q1, E0, E1; int p; };\n"
+    "int q6_for(float e, int p, out int c8) {\n"
+    "    int g = int(floor((e * (127.0 / 255.0) - float(p)) * 0.5 + 0.5)), best = 0;\n"
+    "    float be = 1e30; c8 = 0;\n"
+    "    for (int q = g - 1; q <= g + 1; q++) {\n"
+    "        if (q < 0 || q > 63) continue;\n"
+    "        int c7 = (q << 1) | p, v = (c7 << 1) | (c7 >> 6);\n"
+    "        float dd = abs(float(v) - e);\n"
+    "        if (dd < be) { be = dd; best = q; c8 = v; }\n"
+    "    }\n"
+    "    return best;\n"
+    "}\n"
+    "Ends1 quant1(vec3 e0, vec3 e1) {\n"
+    "    Ends1 o; float best = 1e30;\n"
+    "    for (int p = 0; p < 2; p++) {\n"
+    "        Ends1 t; t.p = p; float err = 0.0;\n"
+    "        for (int c = 0; c < 3; c++) {\n"
+    "            int v0, v1;\n"
+    "            t.q0[c] = q6_for(e0[c], p, v0); t.q1[c] = q6_for(e1[c], p, v1);\n"
+    "            t.E0[c] = v0; t.E1[c] = v1;\n"
+    "            float d0 = float(v0) - e0[c], d1 = float(v1) - e1[c];\n"
+    "            err += d0 * d0 + d1 * d1;\n"
+    "        }\n"
+    "        if (err < best) { best = err; o = t; }\n"
+    "    }\n"
+    "    return o;\n"
+    "}\n"
+    "mat3 cov3(uint sel, out vec3 mean, out int n) {\n"
+    "    mean = vec3(0.0); n = 0;\n"
+    "    for (int i = 0; i < 16; i++) if (((sel >> uint(i)) & 1u) != 0u) { mean += X[i].rgb; n++; }\n"
+    "    mean /= float(max(n, 1));\n"
+    "    mat3 cv = mat3(0.0);\n"
+    "    for (int i = 0; i < 16; i++) if (((sel >> uint(i)) & 1u) != 0u) { vec3 v = X[i].rgb - mean; cv += outerProduct(v, v); }\n"
+    "    return cv;\n"
+    "}\n"
+    "float fit1(uint sel, out Ends1 o, inout int idx[16]) {\n"
+    "    vec3 mean; int n;\n"
+    "    mat3 cv = cov3(sel, mean, n);\n"
+    "    int wide = 0;\n"
+    "    for (int c = 1; c < 3; c++) if (cv[c][c] > cv[wide][wide]) wide = c;\n"
+    "    vec3 ax = cv[wide];\n"
+    "    for (int it = 0; it < 8; it++) { vec3 m = cv * ax; float len = dot(m, m); if (len < 1e-12) break; ax = m * inversesqrt(len); }\n"
+    "    float al = dot(ax, ax);\n"
+    "    ax = al < 1e-12 ? vec3(0.57735) : ax * inversesqrt(al);\n"
+    "    float tmin = 1e30, tmax = -1e30;\n"
+    "    for (int i = 0; i < 16; i++) if (((sel >> uint(i)) & 1u) != 0u) { float t = dot(X[i].rgb - mean, ax); tmin = min(tmin, t); tmax = max(tmax, t); }\n"
+    "    vec3 e0 = clamp(mean + ax * tmin, 0.0, 255.0), e1 = clamp(mean + ax * tmax, 0.0, 255.0);\n"
+    "    float besterr = 1e30; o.q0 = o.q1 = o.E0 = o.E1 = ivec3(0); o.p = 0;\n"
+    "    int id[16];\n"
+    "    for (int round = 0; round < 3; round++) {\n"
+    "        Ends1 qe = quant1(e0, e1);\n"
+    "        vec3 dv = vec3(qe.E1 - qe.E0);\n"
+    "        float dd = dot(dv, dv), err = 0.0;\n"
+    "        for (int i = 0; i < 16; i++) {\n"
+    "            id[i] = 0;\n"
+    "            if (((sel >> uint(i)) & 1u) == 0u) continue;\n"
+    "            int k0 = dd > 0.0 ? clamp(int(dot(X[i].rgb - vec3(qe.E0), dv) / dd * 7.0 + 0.5), 0, 7) : 0;\n"
+    "            float be = 1e30;\n"
+    "            for (int k = max(k0 - 1, 0); k <= min(k0 + 1, 7); k++) {\n"
+    "                vec3 e = vec3(((64 - W3[k]) * qe.E0 + W3[k] * qe.E1 + 32) >> 6) - X[i].rgb;\n"
+    "                float ee = dot(e, e);\n"
+    "                if (ee < be) { be = ee; id[i] = k; }\n"
+    "            }\n"
+    "            err += be;\n"
+    "        }\n"
+    "        if (err < besterr) { besterr = err; o = qe; for (int i = 0; i < 16; i++) if (((sel >> uint(i)) & 1u) != 0u) idx[i] = id[i]; }\n"
+    "        if (round == 2) break;\n"
+    "        float a = 0.0, b = 0.0, cc = 0.0; vec3 X0 = vec3(0.0), X1 = vec3(0.0);\n"
+    "        for (int i = 0; i < 16; i++) if (((sel >> uint(i)) & 1u) != 0u) {\n"
+    "            float wt = float(W3[id[i]]) / 64.0, v = 1.0 - wt;\n"
+    "            a += v * v; b += v * wt; cc += wt * wt; X0 += v * X[i].rgb; X1 += wt * X[i].rgb;\n"
+    "        }\n"
+    "        float det = a * cc - b * b;\n"
+    "        if (abs(det) < 1e-6) break;\n"
+    "        e0 = clamp((cc * X0 - b * X1) / det, 0.0, 255.0); e1 = clamp((a * X1 - b * X0) / det, 0.0, 255.0);\n"
+    "    }\n"
+    "    return besterr;\n"
+    "}\n"
+    "float misfit(int n, vec3 s, vec3 q0, vec3 q1) {\n"
+    "    if (n < 2) return 0.0;\n"
+    "    float inv = 1.0 / float(n);\n"
+    "    vec3 d = q0 - s * s * inv, o = q1 - s * s.yzx * inv;\n"
+    "    mat3 cv = mat3(d.x, o.x, o.z, o.x, d.y, o.y, o.z, o.y, d.z);\n"
+    "    vec3 ax = vec3(1.0); float lam = 0.0;\n"
+    "    for (int it = 0; it < 4; it++) { vec3 m = cv * ax; float len = length(m); if (len < 1e-6) return 0.0; lam = len; ax = m / len; }\n"
+    "    return d.x + d.y + d.z - lam;\n"
+    "}\n"
+    "void put(inout uvec4 o, inout int pos, uint v, int n) {\n"
+    "    int wi = pos >> 5, sh = pos & 31;\n"
+    "    o[wi] |= v << uint(sh);\n"
+    "    if (sh + n > 32) o[wi + 1] |= v >> uint(32 - sh);\n"
+    "    pos += n;\n"
+    "}\n"
+    "void main() {\n"
+    "    uint gid = (gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x) * 64u + gl_LocalInvocationID.x;\n"
+    "    if (gid >= pc.nblk) return;\n"
+    "    uint bxi = gid % pc.bx, byi = gid / pc.bx;\n"
+    "    vec4 mean = vec4(0.0);\n"
+    "    for (int i = 0; i < 16; i++) {\n"
+    "        uint xx = min(bxi * 4u + uint(i & 3), pc.w - 1u), yy = min(byi * 4u + uint(i >> 2), pc.h - 1u);\n"
+    "        uint c = d[pc.in_off + yy * pc.w + xx];\n"
+    "        X[i] = vec4(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u), float(c >> 24));\n"
+    "        mean += X[i];\n"
+    "    }\n"
+    "    mean *= 1.0 / 16.0;\n"
+    "    mat4 cov = mat4(0.0);\n"
+    "    for (int i = 0; i < 16; i++) { vec4 v = X[i] - mean; cov += outerProduct(v, v); }\n"
+    "    int wide = 0;\n"
+    "    for (int c = 1; c < 4; c++) if (cov[c][c] > cov[wide][wide]) wide = c;\n"
+    "    vec4 ax = cov[wide];\n"
+    "    for (int it = 0; it < 8; it++) {\n"
+    "        vec4 n = cov * ax;\n"
+    "        float len = dot(n, n);\n"
+    "        if (len < 1e-12) break;\n"
+    "        ax = n * inversesqrt(len);\n"
+    "    }\n"
+    "    float al = dot(ax, ax);\n"
+    "    ax = al < 1e-12 ? vec4(0.5) : ax * inversesqrt(al);\n"
+    "    float tmin = 1e30, tmax = -1e30;\n"
+    "    for (int i = 0; i < 16; i++) { float t = dot(X[i] - mean, ax); tmin = min(tmin, t); tmax = max(tmax, t); }\n"
+    "    vec4 e0 = clamp(mean + ax * tmin, 0.0, 255.0), e1 = clamp(mean + ax * tmax, 0.0, 255.0);\n"
+    "    ivec4 q0, q1, bq0 = ivec4(0), bq1 = ivec4(0);\n"
+    "    int p0, p1, bp0 = 0, bp1 = 0;\n"
+    "    int idx[16], bidx[16];\n"
+    "    for (int i = 0; i < 16; i++) bidx[i] = 0;\n"
+    "    float besterr = 1e30;\n"
+    "    for (int round = 0; round < 3; round++) {\n"
+    "        quantize(e0, q0, p0);\n"
+    "        quantize(e1, q1, p1);\n"
+    "        float err = pick(q0 * 2 + p0, q1 * 2 + p1, idx);\n"
+    "        if (err < besterr) { besterr = err; bq0 = q0; bq1 = q1; bp0 = p0; bp1 = p1; bidx = idx; }\n"
+    "        if (round == 2) break;\n"
+    "        float a = 0.0, b = 0.0, cc = 0.0;\n"
+    "        vec4 X0 = vec4(0.0), X1 = vec4(0.0);\n"
+    "        for (int i = 0; i < 16; i++) {\n"
+    "            float wt = float(W4[idx[i]]) / 64.0, v = 1.0 - wt;\n"
+    "            a += v * v; b += v * wt; cc += wt * wt;\n"
+    "            X0 += v * X[i]; X1 += wt * X[i];\n"
+    "        }\n"
+    "        float det = a * cc - b * b;\n"
+    "        if (abs(det) < 1e-6) break;\n"
+    "        e0 = clamp((cc * X0 - b * X1) / det, 0.0, 255.0);\n"
+    "        e1 = clamp((a * X1 - b * X0) / det, 0.0, 255.0);\n"
+    "    }\n"
+    "    if ((bidx[0] & 8) != 0) {\n"  // texel 0's index has an implied 0 top bit: endpoints swapped, indices inverted
+    "        ivec4 t = bq0; bq0 = bq1; bq1 = t;\n"
+    "        int tp = bp0; bp0 = bp1; bp1 = tp;\n"
+    "        for (int i = 0; i < 16; i++) bidx[i] = 15 - bidx[i];\n"
+    "    }\n"
+    "    uvec4 o = uvec4(0u);\n"
+    "    int pos = 0;\n"
+    "    put(o, pos, 64u, 7);\n"  // mode 6
+    "    for (int c = 0; c < 4; c++) { put(o, pos, uint(bq0[c]), 7); put(o, pos, uint(bq1[c]), 7); }\n"
+    "    put(o, pos, uint(bp0), 1);\n"
+    "    put(o, pos, uint(bp1), 1);\n"
+    "    put(o, pos, uint(bidx[0]), 3);\n"
+    "    for (int i = 1; i < 16; i++) put(o, pos, uint(bidx[i]), 4);\n"
+    "    bool opaque = true;\n"
+    "    for (int i = 0; i < 16; i++) opaque = opaque && X[i].a == 255.0;\n"
+    "    if (opaque && besterr > 128.0 && (pc.opts & 1u) != 0u) {\n"
+    "        vec3 ts = vec3(0.0), tq0 = vec3(0.0), tq1 = vec3(0.0);\n"
+    "        for (int i = 0; i < 16; i++) { vec3 v = X[i].rgb; ts += v; tq0 += v * v; tq1 += v * v.yzx; }\n"
+    "        int top = 0; float tm = 1e30;\n"
+    "        for (int sh = 0; sh < 64; sh++) {\n"
+    "            vec3 s1 = vec3(0.0), a1 = vec3(0.0), b1q = vec3(0.0); int n1 = 0;\n"
+    "            for (int i = 0; i < 16; i++) if (((P2[sh] >> uint(i)) & 1u) != 0u) { vec3 v = X[i].rgb; s1 += v; a1 += v * v; b1q += v * v.yzx; n1++; }\n"
+    "            float m = misfit(16 - n1, ts - s1, tq0 - a1, tq1 - b1q) + misfit(n1, s1, a1, b1q);\n"
+    "            if (m < tm) { tm = m; top = sh; }\n"
+    "        }\n"
+    "        float b1 = besterr;\n"
+    "        {\n"
+    "            int sh = top;\n"
+    "            Ends1 r0, r1; int ix[16];\n"
+    "            for (int i = 0; i < 16; i++) ix[i] = 0;\n"
+    "            float err = fit1(~P2[sh] & 0xFFFFu, r0, ix) + fit1(P2[sh], r1, ix);\n"
+    "            if (err < b1) {\n"
+    "            b1 = err;\n"
+    "            if ((ix[0] & 4) != 0) {\n"
+    "                ivec3 t = r0.q0; r0.q0 = r0.q1; r0.q1 = t;\n"
+    "                for (int i = 0; i < 16; i++) if (((P2[sh] >> uint(i)) & 1u) == 0u) ix[i] = 7 - ix[i];\n"
+    "            }\n"
+    "            if ((ix[A2[sh]] & 4) != 0) {\n"
+    "                ivec3 t = r1.q0; r1.q0 = r1.q1; r1.q1 = t;\n"
+    "                for (int i = 0; i < 16; i++) if (((P2[sh] >> uint(i)) & 1u) != 0u) ix[i] = 7 - ix[i];\n"
+    "            }\n"
+    "            o = uvec4(0u); pos = 0;\n"
+    "            put(o, pos, 2u, 2);\n"
+    "            put(o, pos, uint(sh), 6);\n"
+    "            for (int c = 0; c < 3; c++) {\n"
+    "                put(o, pos, uint(r0.q0[c]), 6); put(o, pos, uint(r0.q1[c]), 6);\n"
+    "                put(o, pos, uint(r1.q0[c]), 6); put(o, pos, uint(r1.q1[c]), 6);\n"
+    "            }\n"
+    "            put(o, pos, uint(r0.p), 1); put(o, pos, uint(r1.p), 1);\n"
+    "            for (int i = 0; i < 16; i++) put(o, pos, uint(ix[i]), (i == 0 || i == A2[sh]) ? 2 : 3);\n"
+    "            }\n"
+    "        }\n"
+    "    }\n"
+    "    uint at = pc.out_off + gid * 4u;\n"
+    "    d[at] = o.x; d[at + 1u] = o.y; d[at + 2u] = o.z; d[at + 3u] = o.w;\n"
+    "}\n";
+
+static int bc7_state;  // 0 not tried yet, 1 ready, -1 unavailable (RGBA8 then)
+static VkPipeline bc7_pipe;
+static VkPipelineLayout bc7_layout;
+static VkDescriptorSetLayout bc7_set_layout;
+typedef struct { uint32_t in_off, out_off, w, h, bx, nblk, opts; } Bc7Push;  // opts: 1 mode 1 tried
+
+bool vk_bc7_gpu_ready(void) {
+    if (bc7_state) return bc7_state > 0;
+    bc7_state = -1;
+    if (!vk_astc_gpu_ready()) return false;  // (the texels it encodes come from the compute decoder)
+    size_t n = 0;
+    uint32_t *spv = vk_glsl_to_spirv(bc7_glsl, STAGE_COMPUTE, "bc7_encode", &n);
+    if (!spv) { LOG("[astc] BC7 encoder failed to compile: ASTC textures stay RGBA8\n"); return false; }
+    VkShaderModule m = vk_module(spv, n);
+    free(spv);
+    VkDescriptorSetLayoutBinding bind = {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                         .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+    VkDescriptorSetLayoutCreateInfo sl = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1,
+                                          .pBindings = &bind};
+    VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &sl, NULL, &bc7_set_layout));
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Bc7Push)};
+    VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
+                                     .pSetLayouts = &bc7_set_layout, .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
+    VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &li, NULL, &bc7_layout));
+    VkComputePipelineCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                      .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                                .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main"},
+                                      .layout = bc7_layout};
+    VkResult r = vkCreateComputePipelines(g_vk.dev, g_vk.pcache, 1, &ci, NULL, &bc7_pipe);
+    vkDestroyShaderModule(g_vk.dev, m, NULL);
+    if (r != VK_SUCCESS) { LOG("[astc] BC7 encoder pipeline failed (%d): ASTC textures stay RGBA8\n", r); return false; }
+    bc7_state = 1;
+    LOG("[astc] ASTC textures kept as BC7 (encoded on the GPU after decoding: a quarter of RGBA8's memory)\n");
+    return true;
+}
+
+// The decoder's texels (its writes done first) -> the encoder, which reads them from the same span [off, off + size)
+void vk_bc7_gpu_bind(VkCommandBuffer cb, VkBuffer buf, uint64_t off, uint64_t size) {
+    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                           .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
+    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
+    vkCmdPipelineBarrier2(cb, &di);
+    VkDescriptorSet set = vk_alloc_set(bc7_set_layout);
+    VkDescriptorBufferInfo span = {buf, off, size};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0,
+                              .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &span};
+    vkUpdateDescriptorSets(g_vk.dev, 1, &w, 0, NULL);
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, bc7_pipe);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, bc7_layout, 0, 1, &set, 0, NULL);
+}
+
+// One level: w x h RGBA8 texels from byte in_off of the span (4-aligned) -> its BC7 blocks, a row of (w + 3) / 4,
+// from byte out_off (16-aligned)
+void vk_bc7_gpu_dispatch(VkCommandBuffer cb, uint64_t in_off, uint64_t out_off, uint32_t w, uint32_t h) {
+    uint32_t bx = (w + 3) / 4, by = (h + 3) / 4;
+    static int mode1 = -1;  // (test) LARECOMP_BC7_MODE1=0: mode 6 alone
+    if (mode1 < 0) mode1 = !getenv("LARECOMP_BC7_MODE1") || atoi(getenv("LARECOMP_BC7_MODE1")) != 0;
+    Bc7Push p = {(uint32_t)(in_off / 4), (uint32_t)(out_off / 4), w, h, bx, bx * by, mode1 ? 1u : 0u};
+    vkCmdPushConstants(cb, bc7_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    uint32_t groups = (p.nblk + 63) / 64, gx = groups < 32768 ? groups : 32768;
+    vkCmdDispatch(cb, gx, (groups + gx - 1) / gx, 1);
+}
+
 // (test) Blocks decoded by both decoders, at once (a submission and a wait: outside the frame's recording): how
 // many texels differ, the first few logged
 static uint64_t compare_decoders(const uint8_t *blocks, uint32_t w, uint32_t h, uint32_t bw, uint32_t bh, bool srgb,
@@ -458,11 +778,20 @@ static uint64_t compare_decoders(const uint8_t *blocks, uint32_t w, uint32_t h, 
     uint64_t in_sz = (uint64_t)bx * by * 16, out_sz = (uint64_t)w * h * 4;
     uint8_t *cpu = malloc(out_sz), *gpu = malloc(out_sz);
     astc_decode_ldr(blocks, w, h, bw, bh, srgb, cpu);
+    // (LARECOMP_BC7_CHECK=1) the GPU's texels encoded as BC7 too, behind them, decoded back by bcdec below
+    static int bc7chk = -1;
+    if (bc7chk < 0) bc7chk = getenv("LARECOMP_BC7_CHECK") && vk_bc7_gpu_ready();
+    uint32_t cbx = (w + 3) / 4, cby = (h + 3) / 4;
+    uint64_t bc_sz = bc7chk ? (uint64_t)cbx * cby * 16 : 0, out_al = (out_sz + 15) & ~15ull;
     VkCommandBuffer cb = vk_upload_cmd();
-    VkSpan s = vk_transient(in_sz + out_sz, vk_astc_gpu_align());
+    VkSpan s = vk_transient(in_sz + out_al + bc_sz, vk_astc_gpu_align());
     memcpy(s.ptr, blocks, in_sz);
-    vk_astc_gpu_bind(cb, s.buf, s.off, in_sz + out_sz);
+    vk_astc_gpu_bind(cb, s.buf, s.off, in_sz + out_al + bc_sz);
     vk_astc_gpu_dispatch(cb, 0, in_sz, w, h, bw, bh, srgb);
+    if (bc7chk) {
+        vk_bc7_gpu_bind(cb, s.buf, s.off, in_sz + out_al + bc_sz);
+        vk_bc7_gpu_dispatch(cb, in_sz, in_sz + out_al, w, h);
+    }
     uint64_t seq = vk_pending_seq();
     vk_submit_extra(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE);
     vk_wait_seq(seq);
@@ -477,6 +806,37 @@ static uint64_t compare_decoders(const uint8_t *blocks, uint32_t w, uint32_t h, 
             x % bw, y % bh, cpu[4 * i], cpu[4 * i + 1], cpu[4 * i + 2], cpu[4 * i + 3], gpu[4 * i], gpu[4 * i + 1],
             gpu[4 * i + 2], gpu[4 * i + 3], b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11],
             b[12], b[13], b[14], b[15]);
+    }
+    if (bc7chk) {  // BC7 against the texels it encodes: error, blocks far off, how many took mode 1
+        const uint8_t *bc = (const uint8_t *)s.ptr + in_sz + out_al;
+        double se = 0, worst = 0;
+        uint64_t far = 0, m1 = 0;
+        for (uint32_t by_ = 0; by_ < cby; by_++)
+            for (uint32_t bx_ = 0; bx_ < cbx; bx_++) {
+                const uint8_t *blk = bc + ((uint64_t)by_ * cbx + bx_) * 16;
+                uint8_t d[16 * 4];
+                bcdec_bc7(blk, d, 16);
+                m1 += (blk[0] & 3) == 2;
+                double bse = 0;
+                int n = 0;
+                for (int i = 0; i < 16; i++) {
+                    uint32_t x = bx_ * 4 + (i & 3), y = by_ * 4 + (i >> 2);
+                    if (x >= w || y >= h) continue;
+                    for (int c = 0; c < 4; c++) {
+                        double e = (double)d[i * 4 + c] - gpu[((uint64_t)y * w + x) * 4 + c];
+                        bse += e * e;
+                    }
+                    n++;
+                }
+                se += bse;
+                double r = n ? sqrt(bse / (n * 4)) : 0;
+                if (r > worst) worst = r;
+                far += r > 24;
+            }
+        double mse = se / ((double)w * h * 4);
+        LOG("[astc] BC7 check %ux%u: %.1f dB, worst block %.1f levels off, %llu of %llu blocks over 24, %llu mode 1\n", w,
+            h, mse > 0 ? 10 * log10(255.0 * 255.0 / mse) : 99.0, worst, (unsigned long long)far,
+            (unsigned long long)cbx * cby, (unsigned long long)m1);
     }
     free(cpu), free(gpu);
     return bad;

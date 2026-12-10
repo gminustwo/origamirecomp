@@ -184,9 +184,16 @@ typedef struct {
     AVIOContext *avio;
     uint8_t *bounce;  // reads land here first: guest-visible memory (see gs_read)
     const uint8_t *mem;  // a source in the game's memory (TTYD: SetDataSource(const void *, int) - ex_set_memory_source)
+    _Atomic uint64_t read_ns;  // its last sample read (movie_skip: the sources being played)
+    _Atomic bool skipped;      // the player skipped its movie: no more samples (movie_skip)
 } Extractor;
 
 static void ex_fill(Extractor *e) {
+    if (e->skipped) {  // (movie_skip: the stream ends here)
+        if (e->have_pkt) av_packet_unref(e->pkt), e->have_pkt = false;
+        e->eof = true;
+        return;
+    }
     while (!e->have_pkt && !e->eof) {
         if (av_read_frame(e->fmt, e->pkt) < 0) { e->eof = true; break; }
         if (e->selected & (1ull << e->pkt->stream_index)) e->have_pkt = true;
@@ -270,6 +277,7 @@ static void ex_get_sample_track(Cpu *c) {
 static void ex_read(Cpu *c) {
     Extractor *e = self_state(c);
     MBuffer *b = BUF(c->x[1]);
+    e->read_ns = plat_now_ns();
     ex_fill(e);
     if (!e->have_pkt) { c->x[0] = 1; return; }
     uint32_t n = (uint32_t)e->pkt->size;
@@ -411,6 +419,9 @@ typedef struct {
     bool stopped;  // Stop / destroyed: no more events (see dec_stop)
     uint64_t player;  // the CMoviePlayer feeding it (a video decoder: dec_send_input), 0 = not known
     int next_out;     // the output buffer after the last one used (emit_frame: round the ring)
+    uint64_t used_ns;  // its last input sent (movie_skip: the decoders of the movie playing)
+    bool skipped;      // the player skipped its movie: nothing more decoded or given out, only the end (movie_skip)
+    uint32_t frames_out;  // (video) frames given to the game (movie_skip_frame: over a second of it shown)
     pthread_mutex_t lock;
 } Decoder;
 
@@ -674,6 +685,7 @@ static bool flush_pending(Decoder *d) {
 static bool collect_frames(Decoder *d, int64_t time) {
     bool produced = false;
     while (avcodec_receive_frame(d->ctx, d->frame) == 0) {
+        if (d->skipped) { av_frame_unref(d->frame); continue; }  // (movie_skip: none shown)
         int64_t t = d->frame->pts != AV_NOPTS_VALUE ? d->frame->pts : time;
         // keep order: queue behind anything already pending
         if (d->npending || !emit_frame(d, d->frame, t, 0)) {
@@ -698,7 +710,8 @@ static void dec_send_input(Cpu *c) {
     int64_t time = (int64_t)c->x[4];
     uint32_t flags = (uint32_t)c->x[5];
     pthread_mutex_lock(&d->lock);
-    if (size > 0 && idx >= 0 && idx < NIN) {
+    d->used_ns = plat_now_ns();
+    if (size > 0 && idx >= 0 && idx < NIN && !d->skipped) {
         av_packet_unref(d->pkt);
         d->pkt->data = d->in_mem[idx] + off;
         d->pkt->size = size;
@@ -771,6 +784,7 @@ static void dec_acquire_output(Cpu *c) {
     }
     OutReady r = d->ready[0];
     memmove(d->ready, d->ready + 1, --d->nready * sizeof *d->ready);
+    if (d->video && !(r.flags & MOVIE_EOS)) d->frames_out++;
     int remaining = d->nready;
     pthread_mutex_unlock(&d->lock);
     *(int32_t *)(uintptr_t)c->x[1] = r.idx;
@@ -922,6 +936,75 @@ HLE_FUNC("_ZN5movie7DecoderC1ENS_11DecoderTypeENS_19DecoderOutputFormatENS_11Dec
     pthread_mutex_init(&d->lock, NULL);
     self[0] = vt;
     self[1] = (uint64_t)(uintptr_t)d;
+}
+
+// ------------------------------------------------------------------ skipping a movie
+// Skip movies (Gameplay tab, g_settings.skip_movies; on by default): the game itself never skips its movies (the
+// castle rising after the prologue's balcony battle - BGM_MOV_CastleRise_W0 - and a few later scenes; the title's
+// eye-catch ends on any button by itself). Start or A pressed while one plays - from its second
+// second on, so the A that closed the message before it doesn't - ends it as if it had run out: the sources being read
+// and the decoders being fed (in the last quarter second: a movie preloaded for later isn't) read no more, and those drop
+// what they hold and decode nothing more, so both tracks reach their end of stream at once and the game's player
+// (CMoviePlayer) finishes the movie its own way, the scripts waiting for it (mov::Wait) going straight on.
+// A video decoder's player (Decoder.player) at +0x38 (3: playing) and +0x58 (its time, microseconds): video_due.
+static void movie_skip(void) {
+    uint64_t now = plat_now_ns(), recent = 250000000ull;
+    int nex = 0, ndec = 0;
+    pthread_mutex_lock(&ex_lock);
+    pthread_mutex_lock(&g_movie_lock);
+    for (int i = 0; i < MAX_MOVIE_OBJS; i++) {
+        Extractor *e = g_movie_objs[0][i];
+        if (e && e->fmt && !e->skipped && now - e->read_ns < recent) e->skipped = true, nex++;
+        Decoder *d = g_movie_objs[1][i];
+        if (!d) continue;
+        pthread_mutex_lock(&d->lock);
+        if (d->ctx && !d->stopped && !d->skipped && now - d->used_ns < recent) {
+            d->skipped = true, ndec++;
+            avcodec_flush_buffers(d->ctx);  // (the frames it was working on: none shown)
+            for (int k = 0; k < d->npending; k++) av_frame_free(&d->pending[k]);
+            d->npending = 0;
+            int kept = 0;  // (frames ready for the game: gone, their buffers free again; an end of stream stays)
+            for (int k = 0; k < d->nready; k++) {
+                if (d->ready[k].flags & MOVIE_EOS) d->ready[kept++] = d->ready[k];
+                else d->out_busy[d->ready[k].idx] = false;
+            }
+            d->nready = kept;
+        }
+        pthread_mutex_unlock(&d->lock);
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    pthread_mutex_unlock(&ex_lock);
+    LOG("[movie] skipped by the player (Start or A): %d source%s and %d decoder%s end here\n", nex, nex == 1 ? "" : "s",
+        ndec, ndec == 1 ? "" : "s");
+}
+
+// Each frame (runtime/hle/game.c game_pace_present), with the buttons the game was last given (after the bindings):
+// a movie playing for over a second, and Start (Plus) or A just pressed, skips it. Playing: a video decoder fed in the
+// last quarter second whose player's time (when it's known: video_due) is past a second, or that has given the game
+// 30 frames (the title's movies: their player isn't known).
+void movie_skip_frame(uint64_t buttons) {
+    static uint64_t was;
+    uint64_t pressed = buttons & ~was & (1ull << 0 | 1ull << 10);  // (A, Plus)
+    was = buttons;
+    {   // (test) LARECOMP_MOVIE_SKIP_AT=<frame>: as if Start were pressed at that presented frame (the game's own
+        // reaction to a button left out: the title's movies end on any button by themselves)
+        static long at = -2;
+        if (at == -2) at = getenv("LARECOMP_MOVIE_SKIP_AT") ? atol(getenv("LARECOMP_MOVIE_SKIP_AT")) : -1;
+        extern uint64_t renderer_present_count(void);
+        if (at >= 0 && renderer_present_count() == (uint64_t)at) pressed |= 1ull << 10;
+    }
+    if (!g_settings.skip_movies || !pressed) return;
+    bool playing = false;
+    uint64_t now = plat_now_ns();
+    pthread_mutex_lock(&g_movie_lock);
+    for (int i = 0; i < MAX_MOVIE_OBJS && !playing; i++) {
+        Decoder *d = g_movie_objs[1][i];
+        if (!d || !d->video || d->stopped || d->skipped || now - d->used_ns >= 250000000ull) continue;
+        uint64_t p = d->player;
+        playing = p ? LD32(p + 0x38) == 3 && (int64_t)LD64(p + 0x58) >= 1000000 : d->frames_out >= 30;
+    }
+    pthread_mutex_unlock(&g_movie_lock);
+    if (playing) movie_skip();
 }
 
 // ------------------------------------------------------------------ Metroid Prime Remastered

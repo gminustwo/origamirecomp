@@ -1,10 +1,9 @@
 # OrigamiRecomp on Linux (x86-64, aarch64)
 
-Status: **x86-64 builds and runs.** The x86-64 AppImage (`make appimage`) was tested in WSL2 (Ubuntu 24.04) on Mesa's
-software renderer (llvmpipe): the start screen, a full setup from the game files (game code generated and compiled
-in 106 s on 32 threads), the title screen and a loaded save in Chozo Ruins. v0.0.2 ran on a Steam Deck at about 25
-fps; v0.0.3 removes the Linux-only costs found behind that (below) and adds Steam Deck presets. Other real GPUs
-(Intel ANV, NVIDIA) haven't been tried yet. aarch64 isn't built for OrigamiRecomp yet.
+Status: **x86-64 runs, the Steam Deck included.** The x86-64 AppImage (`make appimage`) is played on a Steam Deck
+(SteamOS, RADV) and its start screen and setup are tested in WSL2 (Ubuntu 24.04, Mesa's llvmpipe). Desktop Linux with
+other GPUs (desktop AMD, Intel ANV, NVIDIA) has had less testing: reports are welcome. aarch64 isn't built for
+OrigamiRecomp yet.
 
 ## Steam Deck
 The Steam Deck runs the x86-64 AppImage (current SteamOS has a newer glibc than the 2.35 it needs, RADV, and an AVX2
@@ -31,8 +30,9 @@ CPU). Set it up once in Desktop Mode; play it from Game Mode afterwards:
 
 To keep those 8 GB on the SD card instead, move `~/.local/share/origamirecomp` there before the setup and leave a
 link in its place (`ln -s /run/media/deck/<card name>/origamirecomp ~/.local/share/origamirecomp`). The folder picker is a
-desktop file dialog, which is why the setup is done in Desktop Mode. The log is
-`~/.local/share/origamirecomp/origamirecomp.log`: attach it to bug reports.
+desktop file dialog, which is why the setup is done in Desktop Mode (in Game Mode, type the folder's path in **Or type
+its path** with the on-screen keyboard instead). Each start writes a log in `~/.local/share/origamirecomp/user/logs`,
+named by its date and time (the newest 10 are kept): attach the one from the session with the problem to bug reports.
 
 ### Performance on the Deck
 On its first start on a Deck (no `origamirecomp.ini` yet) OrigamiRecomp picks its **steady 30 fps** preset: 30 fps at
@@ -55,13 +55,20 @@ the game's fence polls (each frame, for its exposure readback and its frame fenc
 the CPU and the GPU took turns instead of working at the same time (now a poll answers at once; the readback lands
 in guest memory when its submission is done).
 
-Measured on a Steam Deck itself, the largest cost was one Windows can't show: the guest heap (3.3 GB) was given to
-the GPU as host memory, an amdgpu "userptr" buffer, whose every page the kernel walks again at each submission that
-uses it - ~5 ms a submission, ~15 ms a frame. Where `/dev/udmabuf` is usable (SteamOS: yes) the heap is now shareable
-memory handed to the GPU as dma-bufs, ordinary GPU memory; and with that, Linux has page write tracking too
+Measured on a Steam Deck itself (in PrimeRecomp, whose renderer this is), the largest cost was one Windows can't
+show: the game's memory was given to the GPU as host memory, an amdgpu "userptr" buffer, whose every page the kernel
+walks again at each submission that uses it - ~5 ms a submission, ~15 ms a frame. Where `/dev/udmabuf` is usable
+(SteamOS: yes) the game's memory is now shareable memory handed to the GPU as dma-bufs, ordinary GPU memory (the
+render thread's time per frame there: 15.2 -> 8.4 ms); and with that, Linux has page write tracking too
 (userfaultfd + PAGEMAP_SCAN, Linux 6.7+), so texture checks skip unwritten memory and the vertex cache is on, as on
-Windows. On the Deck's frigate: the render thread's time per frame 15.2 -> 8.4 ms (holding 60 fps with headroom).
-`LARECOMP_NO_DMABUF=1` / `LARECOMP_NO_WRITE_WATCH=1` turn them off.
+Windows. `LARECOMP_NO_DMABUF=1` / `LARECOMP_NO_WRITE_WATCH=1` turn them off.
+
+What the GPU is given counts against its share of system memory (amdgpu's GTT: 8 GB on a Steam Deck, whose 1 GB of
+VRAM leaves the textures there too). Until v0.1.3 a new game stopped entering Toad Town with "Not enough memory for
+command submission": the game's whole 4 GB memory window, 3 GB of upload buffers kept after the load and the area's
+textures came to more than that. Now only the 64 MB pieces of the window that hold the game's memory pools are given
+to the GPU, uploads are submitted in steps of 512 MB and unused upload buffers are freed: Toad Town peaks at about
+6.1 GB of GTT. The log's `[perf]` lines show VRAM and GTT in use and where the renderer's memory goes.
 
 ## Running the AppImage
     chmod +x OrigamiRecomp-<version>-linux-x86_64.AppImage
@@ -72,10 +79,19 @@ Needs: a distribution with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 
 with AVX2, 2013 or newer, the game code is built to run faster).
 The start screen asks for the folder with your own game files and sets them up.
 
+The folder and package pickers are your desktop's file chooser: SDL asks the desktop portal (`xdg-desktop-portal` with
+a backend for your desktop, such as `xdg-desktop-portal-gtk`, `-gnome` or `-kde`) and falls back to `zenity`. With
+neither installed (some window managers and minimal desktops) nothing opens: the start screen says so, and the log
+has the reason (`[launcher] the file picker didn't open: ...`). Install one of them, or type the path in **Or type its
+path**, or drag the folder or `.nup` package onto the window. From a terminal,
+`./OrigamiRecomp-<version>-linux-x86_64.AppImage --prepare --game=<folder>` sets the game files up without the start
+screen.
+
 Everything the app writes lives in `~/.local/share/origamirecomp` (`$XDG_DATA_HOME/origamirecomp`): game files (`extracted/`),
-saves, settings (`origamirecomp.ini`), shader caches, imported fonts. Started without a terminal the log is
-`~/.local/share/origamirecomp/origamirecomp.log` (from a terminal it prints there instead; the run before is
-`origamirecomp.previous.log`). `LARECOMP_DATA_ROOT=<dir>` uses another folder.
+saves (`user/save`), settings (`user/origamirecomp.ini`), shader caches, imported fonts. Each start writes a session log
+in `user/logs` there, named by its date and time (the newest 10 are kept; from a terminal it prints there too).
+Started from a folder that has `extracted/` in it, that folder is used instead, logs included.
+`LARECOMP_DATA_ROOT=<dir>` uses another folder.
 
 Controllers work as on the other systems (SDL3's gamepad support, bundled): Xbox, PlayStation (DualShock 4,
 DualSense), Switch Pro / Joy-Con, 8BitDo and other pads through the kernel's drivers, plugged in or paired while the
@@ -156,7 +172,7 @@ The aarch64 AppImage is experimental: built on x86-64, only its start screen has
    `deviceName`, `driverName` and `driverInfo`.
 3. **What happened**: start screen? extraction? in game? where it stopped, any visual problems (screenshots help).
    With a controller: its model, and whether it works (the log names it: `[input] gamepad: ...`).
-4. **The log**: `~/.local/share/origamirecomp/origamirecomp.log` (or the terminal output when started from a terminal).
+4. **The log**: the newest file in `~/.local/share/origamirecomp/user/logs` (from the session where it happened).
    A crash writes `*** signal ...` and a backtrace there; attach the whole file.
 5. **A crash backtrace with gdb** when the log's isn't enough:
 

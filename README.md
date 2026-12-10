@@ -10,6 +10,8 @@
 
 Chat and news: the project's Discord server, https://discord.gg/RKHtppyDE9 (also **DISCORD** on the start screen; bug
 reports and feature requests go on [Issues](https://github.com/gminustwo/origamirecomp/issues), below).
+To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar) (also **BUY ME A COFFEE** on the start
+screen).
 
 > [!NOTE]
 > **No game files are included.** You need your own copy of Paper Mario: The Origami King for Nintendo Switch with
@@ -36,6 +38,9 @@ reports and feature requests go on [Issues](https://github.com/gminustwo/origami
   720p or 800p screen
 - Steam Deck presets (Video tab): **Performance**, 60 fps in Handheld mode at the screen's resolution (what a Deck
   starts with), and **Quality**, the full docked picture with SMAA at 30 fps
+- Compact textures (Advanced tab): the game's ASTC textures, which most PC graphics cards can't read, kept as BC7 - a
+  quarter of the memory of unpacking them. On by default for integrated graphics such as the Steam Deck's, whose
+  memory is shared with the system, and for graphics cards with less than 5 GB of their own
 - HDR on HDR displays, with peak brightness, paper white and HUD brightness settings
 - The game's button prompts drawn for your controller - Xbox, PlayStation, Switch, or keyboard and mouse - following
   your bindings, in the game's own style (F1 menu, Controls tab: Button icons; Auto follows what you used last)
@@ -44,6 +49,12 @@ reports and feature requests go on [Issues](https://github.com/gminustwo/origami
   Steam Controller), as on the Switch. On a controller without one (Xbox), turn Motion controls off to move them with
   the stick: the Motion tab (Settings on the start screen, or the F1 menu in game), which also shows where the game's
   own setting is
+- Fast-forward: hold the right stick in (or the key left of 1) and the game runs 4 times as fast - scenes, text and
+  play alike; holding A meanwhile turns the pages of the game's text by itself. Speed (2x to 8x, or as fast as your
+  computer goes) and hold or press-to-toggle on the Gameplay tab; the buttons on the Controls tab
+- Skippable movies: Start or A ends the game's movies (the few scenes it plays as video), which the game itself never
+  lets you skip (Gameplay tab: Skip movies). Its other scenes are played out as they go, with no end to jump to:
+  fast-forward through those. The game's own Skip (B) on repeat trips such as the ropeway and the boat works as always
 - Cheats (F1 menu, Cheats tab): infinite HP, max coins, infinite confetti, infinite battle ring time and ring moves
 - Mods (F1 menu, Mods tab): game file (RomFS) mods made for emulators or a modded Switch - GameBanana's, however
   their archives are laid out - in the `mods` folder, switched on and off and put in order
@@ -72,8 +83,8 @@ reports and feature requests go on [Issues](https://github.com/gminustwo/origami
    [Releases](https://github.com/gminustwo/origamirecomp/releases) and extract it somewhere you can write to (e.g.
    Documents or a games folder - not Program Files).
 2. Run `origamirecomp.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
-   `romfs` (or your `.nup` package), then **Set up**. It recompiles the game on your PC. This happens once and takes
-   several minutes.
+   `romfs` (or your `.nup` package), then **Set up**. You can also type its path, or drag the folder or package onto
+   the window. It recompiles the game on your PC. This happens once and takes several minutes.
 3. Press **Play**.
 
 Everything OrigamiRecomp writes - your saves, settings and logs (in `user`), the game files it set up - stays in its
@@ -103,7 +114,9 @@ Everything it writes goes to `~/Library/Application Support/io.github.origamirec
    to My Library) to start it from Game Mode.
 
 Everything it writes goes to `~/.local/share/origamirecomp`. If the AppImage won't start with a FUSE error, install
-your distribution's `fuse3` package. More in [docs/linux.md](docs/linux.md).
+your distribution's `fuse3` package. If choosing the folder opens nothing, your desktop has no file chooser
+OrigamiRecomp can use (it needs `xdg-desktop-portal` with a backend for your desktop, or `zenity`): type the folder's
+path in **Or type its path** instead, or drag the folder onto the window. More in [docs/linux.md](docs/linux.md).
 
 ### Updating
 

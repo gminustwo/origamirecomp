@@ -33,6 +33,7 @@ enum { AA_OFF = 0, AA_SMAA = 1, AA_FXAA = 2 };
 // Advanced tab "V-Sync" (Eden's VSync Mode): the swapchain's present mode (runtime/nvn/vulkan/device.c present_mode)
 enum { VSYNC_MAILBOX = 0, VSYNC_FIFO = 1, VSYNC_FIFO_RELAXED = 2, VSYNC_IMMEDIATE = 3 };
 enum { RENDERER_AUTO = 0, RENDERER_VULKAN = 1, RENDERER_OPENGL = 2 };
+enum { COMPACT_TEX_AUTO = 0, COMPACT_TEX_ON = 1, COMPACT_TEX_OFF = 2 };
 // Face buttons (runtime/input_bind.h): Labels = menus by the controller's labels (A confirms on any controller), play
 // by the bindings (by position); Nintendo = by position everywhere, as on a Switch; Xbox = A at the bottom everywhere
 // (the bindings swapped: runtime/hle/bindings.c)
@@ -42,6 +43,7 @@ enum { FACE_LABELS = 0, FACE_NINTENDO = 1, FACE_XBOX = 2, FACE_COUNT };
 // (SDL's GameCube type: the Wii U adapter, Switch 2's GameCube controller); On: whatever the controller
 enum { GC_LAYOUT_OFF = 0, GC_LAYOUT_AUTO = 1, GC_LAYOUT_ON = 2, GC_LAYOUT_COUNT };
 enum { FOV_GAME = 55, FOV_MIN = 45, FOV_MAX = 90 };
+enum { FF_SPEED_MIN = 2, FF_SPEED_MAX = 8 };  // (fast-forward: times the game's own speed; 0 = as fast as it goes)
 // Audio tab "Speakers" (runtime/services/audio.c out_channels): the game's 5.1 mix as the output device takes it
 // (Auto), folded to stereo, as it is, or spread over 7.1
 enum { SPEAKERS_AUTO = 0, SPEAKERS_STEREO = 1, SPEAKERS_51 = 2, SPEAKERS_71 = 3, SPEAKERS_COUNT };
@@ -101,12 +103,18 @@ typedef struct {
     int straight_deg;    // the left stick within this many degrees of straight up or down reads straight (0..STRAIGHT_MAX;
                          // 0 off): walking straight in the Classic scheme, where sideways turns (issue #59)
     bool movie_audio;
+    bool skip_movies;    // Gameplay: Start or A ends one of the game's movies (runtime/hle/movie.c movie_skip_frame)
+    int ff_speed;        // Gameplay: fast-forward's speed, times the game's own (FF_SPEED_MIN..FF_SPEED_MAX); 0 = as fast
+                         // as the computer goes (runtime/hle/game.c game_ff_frame)
+    bool ff_toggle;      // Gameplay: a press of the fast-forward binding turns it on and the next off (else: held)
     bool show_fps;
     int frame_rate;      // the game's frames per second: 30, its own, or 60 (built-in 60 FPS: tools/patches.py VARIANTS,
                          // runtime/hle/game.c rt_mod). Saved as game_fps; LARECOMP_FPS overrides it
     bool vsync;          // no tearing: vsync_mode isn't VSYNC_IMMEDIATE (kept in step with it)
     int vsync_mode;      // VSYNC_*: the present mode (runtime/nvn/vulkan/device.c present_mode)
     bool gpu_max_clocks; // Advanced: the GPU kept at its top clocks (runtime/nvn/vulkan/turbo.c; Eden's Force maximum clocks)
+    int compact_textures;  // COMPACT_TEX_*: the game's ASTC textures kept as BC7 on a GPU without ASTC, a quarter of
+                           // RGBA8's memory (runtime/nvn/vulkan/textures.c astc_as_bc7; Auto: integrated GPUs and cards under 5 GB)
     int renderer;        // RENDERER_*: the graphics API, from the next start (device.c choose_api; Auto: Vulkan where it
                          // works, else OpenGL through runtime/nvn/gl)
     bool handheld;       // the Switch's mode as the game sees it (runtime/services/am.c): handheld renders the 3D at

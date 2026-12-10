@@ -801,6 +801,22 @@ static void tab_advanced(void) {
                        "Game's own: the Switch's filtering.", false))
             g_settings.aniso = levels[ai];
     }
+    {   // the game's ASTC textures kept as BC7 (runtime/nvn/vulkan/textures.c astc_as_bc7)
+        static const char *ct[3] = {"Auto", "On", "Off"};
+        static const int ct_v[3] = {COMPACT_TEX_AUTO, COMPACT_TEX_ON, COMPACT_TEX_OFF};
+        int ci = 0;
+        for (int i = 0; i < 3; i++) if (ct_v[i] == g_settings.compact_textures) ci = i;
+        if (opt_choice("Compact textures", &ci, ct, 3, 0,
+                       "The game's textures are stored in a format (ASTC) most PC graphics cards can't read, so "
+                       "OrigamiRecomp unpacks them - to 16 times their size. On: they're packed again into one your card "
+                       "reads (BC7), a quarter of the memory, for a very small loss of detail in a few of them. Auto: on "
+                       "for integrated graphics such as the Steam Deck's, whose memory is shared with the rest of the "
+                       "system (on the Deck, Toad Town's textures take about 0.8 GB instead of 2.9 GB), and for graphics "
+                       "cards with less than 5 GB of their own; off on bigger cards. Whatever this says, a card that "
+                       "runs out of memory for a texture gets them on for the rest of the session instead of a "
+                       "crash.\n\nFor textures loaded from then on: restart for all of them.", false))
+            g_settings.compact_textures = ct_v[ci];
+    }
     opt_section("GPU");
     opt_toggle("Force maximum GPU clocks", &g_settings.gpu_max_clocks, false,
                "Keeps your graphics card at its top clocks (Eden's Force maximum clocks). A card lowers its clocks "
@@ -842,9 +858,56 @@ static void tab_advanced(void) {
     opt_end();
 }
 
-// This game's own Gameplay and Cheats tabs (Gameplay: nothing in it yet, so not shown - the tab list below; the ones
-// below are Metroid Prime's: PRIME_OPTIONS)
-static void tab_gameplay_origami(void) {}
+// This game's own Gameplay and Cheats tabs (the ones below are Metroid Prime's: PRIME_OPTIONS)
+static void tab_gameplay_origami(void) {
+    opt_begin("##gameplay", ImGui::GetFontSize() / 34);
+    opt_section("Movies");
+    if (opt_toggle("Skip movies", &g_settings.skip_movies, true,
+                   "Start or A ends one of the game's movies once it has played for a second, and the game goes "
+                   "straight on from its end. The movies are the few scenes the game plays as video instead of "
+                   "drawing them as it goes; it has no skip of its own for them.\n\nThe game's other scenes are "
+                   "played out as they go - there's no end to jump to - so Fast-forward, below, speeds them up "
+                   "instead. The game's own Skip (B, at the bottom of the screen) on the trips it lets you skip, such "
+                   "as the ropeway and the boat rides, works as always."))
+        settings_save();
+    opt_section("Fast-forward");
+    {
+        // (FF_SPEED_MIN..MAX and 0, as fast as the computer goes)
+        static const int speeds[] = {2, 3, 4, 6, 8, 0};
+        static const char *const names[] = {"2x", "3x", "4x", "6x", "8x", "As fast as it goes"};
+        const int n = (int)(sizeof speeds / sizeof speeds[0]);
+        int idx = 2;
+        for (int i = 0; i < n; i++) if (speeds[i] == g_settings.ff_speed) idx = i;
+        char key[64];  // (` alone is hard to see: the key's place)
+        int sc = g_bind_key[BIND_FAST_FORWARD];
+        if (sc == SDL_SCANCODE_GRAVE) snprintf(key, sizeof key, "the key left of 1 (`)");
+        else snprintf(key, sizeof key, "%s", bind_key_label(sc));
+        char d[900];
+        snprintf(d, sizeof d, "How fast the game runs while you fast-forward: %s on a controller, %s on the "
+                              "keyboard (the Controls tab's Fast-forward row changes them). "
+                              "Everything goes faster, scenes, text and play alike; the sound keeps up in snatches. A held "
+                              "presses itself again and again meanwhile, so the text goes by without pressing A for "
+                              "every line (it answers a question the same way: let go of A for those).\n\nAs fast "
+                              "as it goes: as fast as this computer can run the game - several times its speed in "
+                              "Toad Town, far more in quieter places.",
+                 bind_pad_label(bind_pad_host(BIND_FAST_FORWARD), bind_label_family()), key);
+        if (opt_choice("Fast-forward speed", &idx, names, n, 2, d, false)) {
+            g_settings.ff_speed = speeds[idx];
+            settings_save();
+        }
+    }
+    {
+        static const char *const modes[] = {"Hold", "Press to turn on and off"};
+        int m = g_settings.ff_toggle ? 1 : 0;
+        if (opt_choice("Fast-forward", &m, modes, 2, 0,
+                       "Hold: the game goes faster while you hold the fast-forward button or key. Press to turn on "
+                       "and off: one press starts it, the next stops it (opening this menu stops it too).", false)) {
+            g_settings.ff_toggle = m == 1;
+            settings_save();
+        }
+    }
+    opt_end();
+}
 static void cheat_files_section(void);
 static void tab_cheats_origami(void) {  // (runtime/hle/game.c cheats_frame)
     opt_begin("##cheats", ImGui::GetFontSize() / 34);
@@ -2257,7 +2320,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (Motion, id 13: this game's own - the game's Motion Controls option, tab_motion)
     static const int order[] = {6, 0, 7, 1, 8, 13, 2, 5, 11, 12, 10, 9};  // (7, Advanced: was LAS Recomp's Cosmetics)
     for (int i : order)  // (Quit: in game only - the start screen has its own QUIT)
-        if ((i != 9 || !prelaunch) && (PRIME_OPTIONS || (i != 11 && i != 12 && i != 6)) && (i != 13 || !PRIME_OPTIONS))
+        if ((i != 9 || !prelaunch) && (PRIME_OPTIONS || (i != 11 && i != 12)) && (i != 13 || !PRIME_OPTIONS))
             tabs[ntabs++] = {names[i], i, true};
     int cur = 0;  // g_tab / g_tab_request hold ids
     for (int i = 0; i < ntabs; i++) if (tabs[i].id == g_tab) cur = i;

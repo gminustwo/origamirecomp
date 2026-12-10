@@ -20,6 +20,7 @@ static std::string g_desc_first;  // the page's first row (shown until a row is 
 static const ImU32 kAccent = theme::u32(theme::mp_bright);  // (a selected choice: theme.h's pause-screen orange)
 static bool g_next_disabled;
 void opt_disable_next(void) { g_next_disabled = true; }
+void opt_desc_refresh(void) { g_desc_shown.clear(); }
 static int g_indent;
 static bool g_focus_req, g_take_first;  // (opt_focus_first: requested / this page's first row takes it)
 void opt_focus_first(bool on) { g_focus_req = on; }
