@@ -328,20 +328,43 @@ _Atomic uint64_t vk_tex_bytes[4];
 // ASTC textures kept as BC7 (astc_gpu.c: decoded, then encoded again on the GPU) - a quarter of RGBA8's memory. The
 // game's textures are ASTC 8x8 (2 bits a texel), 16 times that as RGBA8: 2.8 GB of Toad Town's 2.9 GB of textures, on
 // a Steam Deck whose GPU has 8 GB of system memory for everything (issue #3). Advanced > Compact textures: Auto (on for
-// integrated GPUs, whose memory is the system's), On, Off; for textures loaded from then on. LARECOMP_ASTC_BC7=0/1
-// (test) overrides it.
+// integrated GPUs, whose memory is the system's, and for graphics cards with less than COMPACT_VRAM_MB of their own),
+// On, Off; for textures loaded from then on. Issue #6: a GeForce MX110's 2 GB ran out entering Toad Town after the
+// opening, compact textures off ("auto: a GPU with its own memory") - 493 MB of ASTC unpacked to RGBA8 by then, the
+// device-local heap over its budget: an image it couldn't create, then no room for an upload (both fatal). And
+// whatever the setting, the first texture the card has no room for turns them on for the rest of the session
+// (g_compact_forced: create_image). LARECOMP_ASTC_BC7=0/1 (test) overrides it.
+#define COMPACT_VRAM_MB 5120  // (4 GB cards and smaller; 6 GB ones report ~6000 MB)
+static _Atomic bool g_compact_forced;
+static uint64_t vram_mb(void) {  // the largest device-local heap (a card's own memory; the BAR window is smaller)
+    if (getenv("LARECOMP_VRAM_MB")) return (uint64_t)atoll(getenv("LARECOMP_VRAM_MB"));  // (test: a card of that size)
+    const VkPhysicalDeviceMemoryProperties *mp;
+    vmaGetMemoryProperties(g_vk.vma, &mp);
+    uint64_t best = 0;
+    for (uint32_t i = 0; i < mp->memoryHeapCount; i++)
+        if ((mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp->memoryHeaps[i].size > best)
+            best = mp->memoryHeaps[i].size;
+    return best >> 20;
+}
 static bool astc_as_bc7(void) {
     static int env = -2;
     if (env == -2) env = getenv("LARECOMP_ASTC_BC7") ? atoi(getenv("LARECOMP_ASTC_BC7")) != 0 : -1;
     int mode = env >= 0 ? (env ? COMPACT_TEX_ON : COMPACT_TEX_OFF) : g_settings.compact_textures;
-    bool on = mode == COMPACT_TEX_ON ||
-              (mode == COMPACT_TEX_AUTO && g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+    bool igpu = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    uint64_t mb = igpu ? 0 : vram_mb();
+    bool small = !igpu && mb < COMPACT_VRAM_MB;
+    bool on = mode == COMPACT_TEX_ON || (mode == COMPACT_TEX_AUTO && (igpu || small)) || g_compact_forced;
     static int said = -1;
     if (on != said) {
         said = on;
-        LOG("[astc] compact textures %s (%s)\n", on ? "on: ASTC textures kept as BC7" : "off: ASTC textures as RGBA8",
-            env >= 0 ? "LARECOMP_ASTC_BC7" : mode == COMPACT_TEX_AUTO ? (on ? "auto: an integrated GPU" : "auto: a GPU with its own memory")
-                                                                     : "the setting");
+        char why[96];
+        if (g_compact_forced) snprintf(why, sizeof why, "the graphics card ran out of memory for a texture");
+        else if (env >= 0) snprintf(why, sizeof why, "LARECOMP_ASTC_BC7");
+        else if (mode != COMPACT_TEX_AUTO) snprintf(why, sizeof why, "the setting");
+        else if (igpu) snprintf(why, sizeof why, "auto: an integrated GPU");
+        else snprintf(why, sizeof why, "auto: a graphics card with %llu MB of its own memory, %s %d", (unsigned long long)mb,
+                      small ? "under" : "at least", COMPACT_VRAM_MB);
+        LOG("[astc] compact textures %s (%s)\n", on ? "on: ASTC textures kept as BC7" : "off: ASTC textures as RGBA8", why);
     }
     if (!on) return false;
     static int ok = -1;
@@ -418,8 +441,32 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
                             .samples = (VkSampleCountFlagBits)samples, .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage,
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
     VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
-    VkResult r = render ? VK_ERROR_UNKNOWN : create_sampled_image(&ci, &ai, b);
-    if (r != VK_SUCCESS) r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
+    VkResult r = VK_ERROR_UNKNOWN;
+    {   // (test) LARECOMP_TEX_OOM_AT=<n>: the n-th ASTC texture unpacked to RGBA8 finds the card out of memory
+        static long at = -2, seen;
+        if (at == -2) at = getenv("LARECOMP_TEX_OOM_AT") ? atol(getenv("LARECOMP_TEX_OOM_AT")) : -1;
+        if (at > 0 && b->astc_bw && !b->astc_bc7 && !render && ++seen == at) r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    if (r == VK_ERROR_UNKNOWN) {
+        r = render ? VK_ERROR_UNKNOWN : create_sampled_image(&ci, &ai, b);
+        if (r != VK_SUCCESS) r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
+    }
+    if (r == VK_ERROR_OUT_OF_DEVICE_MEMORY && b->astc_bw && !b->astc_bc7 && !render && !b->astc_no_bc7) {
+        // (issue #6) no room for an ASTC texture unpacked to RGBA8: compact textures from here on (astc_as_bc7), and
+        // this one again as BC7 - a quarter of the size - instead of the crash below
+        if (!g_compact_forced) {
+            g_compact_forced = true;
+            LOG("[vk] the graphics card is out of memory (a %ux%u texture as RGBA8): compact textures on for the rest of "
+                "this session\n", t->width, t->height);
+        }
+        if (astc_as_bc7()) {
+            b->astc_bc7 = true;
+            ci.format = vf = b->astc_srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+            ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            r = create_sampled_image(&ci, &ai, b);
+            if (r != VK_SUCCESS) r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
+        }
+    }
     if (r != VK_SUCCESS) {
         LOG("[vk] image creation failed (%d): nvn fmt %#x %ux%ux%u target %u\n", r, t->format, t->width, t->height, t->depth, t->target);
         ci.format = vf = VK_FORMAT_R8G8B8A8_UNORM;
