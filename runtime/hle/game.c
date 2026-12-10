@@ -44,8 +44,8 @@ void game_romfs_read(const char *path) {
 }
 
 // Frame rate (Video tab "Frame rate", LARECOMP_FPS): the game's frames per second - 30, its own; 60 (rt_mod
-// MOD_FPS60: the game presents every vsync and steps its world one 60 Hz vsync a frame); 90, 120 or 144 (MOD_FPS_FREE
-// too: its step the time since the last frame, a fraction of a vsync, and game_pace_present paces the frames).
+// MOD_FPS60: the game presents every vsync), 90, 120 or 144. From 60 up MOD_FPS_FREE too: the game steps its world by
+// the time the last frame took, in 60 Hz vsyncs and fractions of one, so slow frames don't slow it down.
 static bool fps_valid(int f) { return f == 30 || f == 60 || f == 90 || f == 120 || f == 144; }
 int game_frame_rate(void) {
     static int env = -2;
@@ -77,13 +77,13 @@ int rt_mod(int id) {
     int on;
     extern uint32_t mods_code_mask(void);
     switch (id) {
-    case MOD_FPS60: on = game_frame_rate() >= 60; break;
-    case MOD_FPS_FREE: on = game_frame_rate() > 60; break;
+    case MOD_FPS60:
+    case MOD_FPS_FREE: on = game_frame_rate() >= 60; break;
     default: return 0;
     }
     if (mods_code_mask() & (1u << id)) on = 1;  // (a mod folder's code patches)
     if (!(seen & (1 << id))) {
-        static const char *const names[MOD_N] = {"", "60 FPS", "frame step as measured (above 60 FPS)"};
+        static const char *const names[MOD_N] = {"", "60 FPS", "frame step as measured (60 FPS and up)"};
         seen |= 1 << id;
         LOG("[mods] built-in %s: the game's code reached, %s\n", names[id], on ? "on" : "off");
     }
@@ -94,10 +94,10 @@ int rt_mod(int id) {
 // four at +0x20, +0x58, +0x90, +0xc8, each with the frame number at +8, a speed at +0xc and the frame's step at +0x10,
 // in 60 Hz vsyncs) give a step of 2 at 30 FPS and 1 at 60, and some countdowns take it as a whole number (`fcvtzs`):
 // the battle's ring timer (0x70008da720 / 0x70008da79c, in 1/60 s), the HUD's (0x70008d5660, 0x70008d70f0,
-// 0x7000444e88, 0x7000444f80) and two counters (0x7000340844, 0x700056c4d8). Above 60 FPS the step is a fraction (0.5
+// 0x7000444e88, 0x7000444f80) and two counters (0x7000340844, 0x700056c4d8). From 60 FPS up the step is a fraction (0.5
 // at 120) and that whole number 0 - they stood still. There, each clock's steps add up from frame to frame and each
 // frame's whole ones are given (at 120: 0, 1, 0, 1, ...; one sum per clock and frame, the same to every reader of it
-// that frame). At 30 and 60 FPS the game's own number, as it was.
+// that frame). At 30 FPS the game's own number, as it was.
 int32_t rt_whole_steps(uint64_t key, float step) {
     int32_t own = step != step ? 0 : step >= 2147483647.0f ? INT32_MAX : step <= -2147483648.0f ? INT32_MIN
                 : (int32_t)step;
@@ -138,7 +138,7 @@ int32_t rt_whole_steps(uint64_t key, float step) {
 // The same for a step handed to an animation (tools/patches.py WHOLE_STEP_ARGS: the battle's action list sliding in),
 // added up per animation (obj) instead of per clock: a table of the animations stepped lately (each frame's first call
 // adds that frame's step; another call in the same frame gets the same whole steps). An animation not stepped for 10 s
-// gives its place up. (The game's own number at 30 and 60 FPS, a step of 0 - nothing to add - and when the table is
+// gives its place up. (The game's own number at 30 FPS, a step of 0 - nothing to add - and when the table is
 // full.)
 uint32_t rt_whole_steps_of(uint64_t obj, float step) {
     uint32_t own = !(step > 0) ? 0 : step >= 4294967295.0f ? UINT32_MAX : (uint32_t)step;
@@ -469,7 +469,7 @@ void game_pace_present(int interval) {
         memscan_frame(renderer_present_count());
     }
     // (the Switch's display: 60 Hz; the game presents every second vsync - its present interval - or every one at 60
-    // FPS. Above 60 the game steps its world by the time each frame took, so the frames are paced at that rate.)
+    // FPS. From 60 up the game steps its world by the time each frame took.)
     static uint64_t next;
     int fps = game_frame_rate();
     static int log_steps = -1;  // (test) LARECOMP_LOG_STEPS=1: the game's frame steps (clock 0's, in vsyncs), how even
