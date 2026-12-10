@@ -114,7 +114,7 @@ typedef struct {
     int vsync_mode;      // VSYNC_*: the present mode (runtime/nvn/vulkan/device.c present_mode)
     bool gpu_max_clocks; // Advanced: the GPU kept at its top clocks (runtime/nvn/vulkan/turbo.c; Eden's Force maximum clocks)
     int compact_textures;  // COMPACT_TEX_*: the game's ASTC textures kept as BC7 on a GPU without ASTC, a quarter of
-                           // RGBA8's memory (runtime/nvn/vulkan/textures.c astc_as_bc7; Auto: integrated GPUs)
+                           // RGBA8's memory (runtime/nvn/vulkan/textures.c astc_as_bc7; Auto: integrated GPUs and cards under 5 GB)
     int renderer;        // RENDERER_*: the graphics API, from the next start (device.c choose_api; Auto: Vulkan where it
                          // works, else OpenGL through runtime/nvn/gl)
     bool handheld;       // the Switch's mode as the game sees it (runtime/services/am.c): handheld renders the 3D at

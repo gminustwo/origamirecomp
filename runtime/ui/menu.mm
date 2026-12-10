@@ -811,8 +811,10 @@ static void tab_advanced(void) {
                        "OrigamiRecomp unpacks them - to 16 times their size. On: they're packed again into one your card "
                        "reads (BC7), a quarter of the memory, for a very small loss of detail in a few of them. Auto: on "
                        "for integrated graphics such as the Steam Deck's, whose memory is shared with the rest of the "
-                       "system (on the Deck, Toad Town's textures take about 0.8 GB instead of 2.9 GB); off on graphics "
-                       "cards with their own memory.\n\nFor textures loaded from then on: restart for all of them.", false))
+                       "system (on the Deck, Toad Town's textures take about 0.8 GB instead of 2.9 GB), and for graphics "
+                       "cards with less than 5 GB of their own; off on bigger cards. Whatever this says, a card that "
+                       "runs out of memory for a texture gets them on for the rest of the session instead of a "
+                       "crash.\n\nFor textures loaded from then on: restart for all of them.", false))
             g_settings.compact_textures = ct_v[ci];
     }
     opt_section("GPU");
