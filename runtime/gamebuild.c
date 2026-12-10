@@ -165,6 +165,9 @@ typedef struct {
     int exit;                // -1 while running
     int files;               // chunk files written so far (complete)
     unsigned long long ci, n;  // functions written / all
+    // functions written when file k (1-based) was, +1 (0: not seen): file k holds fns_after[k] - fns_after[k - 1] of
+    // them - 0 or 1 for a file of one big function (tools/gen.py --big-fn; its count was taken before the file before)
+    unsigned fns_after[4096];
 } Gen;
 
 static void read_gen_log(Gen *g) {
@@ -179,9 +182,13 @@ static void read_gen_log(Gen *g) {
     fclose(f);
     buf[n] = 0;
     const char *last = NULL;
-    for (const char *p = strstr(buf, ": progress "); p; p = strstr(p + 1, ": progress ")) last = p;
     unsigned long long ci, all;
     int files;
+    for (const char *p = strstr(buf, ": progress "); p; p = strstr(p + 1, ": progress ")) {
+        last = p;
+        if (sscanf(p, ": progress %llu/%llu files %d", &ci, &all, &files) == 3 && files >= 1 && files < 4096)
+            g->fns_after[files] = (unsigned)ci + 1;
+    }
     if (last && sscanf(last, ": progress %llu/%llu files %d", &ci, &all, &files) == 3) {
         g->ci = ci, g->n = all;
         if (files > g->files) g->files = files;
@@ -210,6 +217,8 @@ typedef struct {
     unsigned long long bytes;
     int tries;  // compiles started again after a failure
     bool light;  // compiled without the optimizer's IR passes (its first line says so: tools/patches.py LIGHT_BUILD)
+    bool heavy;    // one big function: compiled before the files queued ahead of it (gamebuild_run)
+    bool started;  // its compile was started
 } Unit;
 
 typedef struct {
@@ -227,6 +236,7 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
     snprintf(u->obj, sizeof u->obj, "%s" SEP "%s.o", work, stem);
     snprintf(u->log, sizeof u->log, "%s" SEP "%s.log", work, stem);
     u->tries = 0;
+    u->heavy = u->started = false;
     struct stat st;
     u->bytes = stat(src, &st) == 0 ? (unsigned long long)st.st_size : 0;
     // A chunk the generator marked on its first line: one game function LLVM's loop passes spend minutes on (17 of
@@ -238,6 +248,10 @@ static void add_unit(Units *us, const char *src, const char *work, const char *s
         if (fgets(line, sizeof line, f)) u->light = !strncmp(line, "// gamebuild: light", 19);
         fclose(f);
     }
+}
+
+static int unit_by_obj(const void *a, const void *b) {
+    return strcmp(((const Unit *)a)->obj, ((const Unit *)b)->obj);
 }
 
 int gamebuild_x86_level(void) {
@@ -288,6 +302,11 @@ static PlatProc start_compile(const Tools *t, const Unit *u) {
     Args a = {0};
     compiler(&a, t);
     add_cflags(&a, t);
+    // No debug info: zig cc adds it by default (CodeView on Windows, DWARF elsewhere), a sixth of each compile's time
+    // and three quarters of its object, all of it dropped or unused (the link keeps none; crash reports name game
+    // functions from their own table: runtime/dispatch.c). The machine code is the same (in
+    // PrimeRecomp, 2026-12-10: all but one function of 145,000 - debug info nudges clang's register choices).
+    add(&a, "-g0");
     char inc[1200];
     snprintf(inc, sizeof inc, "-I%s", t->inc);
     add(&a, inc);
@@ -367,9 +386,13 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     int queued[GAME_NMODULES] = {0};  // chunk files of each module put in units so far
     bool tables[GAME_NMODULES] = {0};
     int next = 0, jobs = o->jobs < 1 ? 1 : o->jobs > 64 ? 64 : o->jobs;
-    struct { PlatProc p; int unit; } run[64];
+    struct { PlatProc p; int unit; uint64_t t; } run[64];
     int nrun = 0;
     unsigned long long done_bytes = 0;
+    // (for the log: when each step ran, in ns since t0)
+    uint64_t gen_end[GAME_NMODULES] = {0}, first_compile = 0, last_compile = 0, compile_sum = 0, longest = 0;
+    char longest_name[64] = "-";
+    int heavy_n = 0;  // files of one big function (compiled first)
     double shown = 0;
     {
         add_unit(&units, t.entry, work, "gamelib_entry");
@@ -386,6 +409,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                 int r = finished(g->p);
                 if (r >= 0) {
                     g->exit = r;
+                    gen_end[i] = plat_now_ns() - t0;
                     read_gen_log(g);
                     if (r != 0) {
                         char last[300];
@@ -402,6 +426,9 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                 snprintf(stem, sizeof stem, "%s_%03d", g->name, queued[i]);
                 snprintf(src, sizeof src, "%s" SEP "%s.c", g->out, stem);
                 add_unit(&units, src, work, stem);
+                int k = queued[i] + 1;  // (its progress line's file count)
+                unsigned before = k == 1 ? 1 : k - 1 < 4096 ? g->fns_after[k - 1] : 0, after = k < 4096 ? g->fns_after[k] : 0;
+                if (before && after && after - before <= 1) units.u[units.n - 1].heavy = true, heavy_n++;
             }
             if (g->exit == 0 && !tables[i]) {
                 char src[1100], stem[64];
@@ -415,12 +442,23 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         if (!ok) break;
         for (int k = 0; k < units.n; k++) written += units.u[k].bytes;
 
-        // compiles
+        // compiles: files of one big function first, the biggest first, then the rest in order (next: the first not
+        // started). One such function can take longer than a file of hundreds: Origami King's main_411.c, 133 s, waited
+        // 70 s behind 400 files and was the setup's last two minutes (2026-12-10, 32 compiles at once); taken in order
+        // of writing, it still came after 200 others of one function (the generator writes all of main's in 6 s).
         while (nrun < jobs && next < units.n) {
-            PlatProc p = start_compile(&t, &units.u[next]);
+            int pick = next;
+            for (int k = next; k < units.n; k++) {
+                const Unit *c = &units.u[k], *b = &units.u[pick];
+                if (c->heavy && !c->started && (!b->heavy || c->bytes > b->bytes)) pick = k;
+            }
+            PlatProc p = start_compile(&t, &units.u[pick]);
             if (!p) { snprintf(why, why_size, "the compiler didn't start"); ok = false; break; }
-            run[nrun].p = p, run[nrun].unit = next++;
+            units.u[pick].started = true;
+            run[nrun].p = p, run[nrun].unit = pick, run[nrun].t = plat_now_ns() - t0;
+            if (pick > 0 && !first_compile) first_compile = run[nrun].t;  // (the first generated file's)
             nrun++;
+            while (next < units.n && units.u[next].started) next++;
         }
         for (int k = 0; k < nrun; k++) {
             int r = finished(run[k].p);
@@ -439,14 +477,23 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
                     LOG("[gamebuild] compiling %s failed (%s), trying again (%d of 4)\n", u->src,
                         crashed ? "the compiler crashed" : last, u->tries);
                     PlatProc p = start_compile(&t, u);
-                    if (p) { run[k].p = p; continue; }
+                    if (p) { run[k].p = p, run[k].t = plat_now_ns() - t0; continue; }
                 }
                 LOG("[gamebuild] compiling %s failed: %s\n", u->src, crashed ? "the compiler crashed" : last);
                 snprintf(why, why_size, "the game code didn't compile");
                 ok = false;
             }
             done_bytes += u->bytes;
-            if (run[k].unit > 0) remove(u->src);  // (generated C, done with: not kept. Unit 0 is the shipped entry file)
+            uint64_t now = plat_now_ns() - t0, took = now - run[k].t;
+            if (run[k].unit > 0) {  // (unit 0 is the shipped entry file: not timed, not removed)
+                compile_sum += took, last_compile = now;
+                if (took > longest) {
+                    const char *b = strrchr(u->src, SEP[0]);
+                    longest = took;
+                    snprintf(longest_name, sizeof longest_name, "%s", b ? b + 1 : u->src);
+                }
+                remove(u->src);  // (generated C, done with: not kept)
+            }
             run[k--] = run[--nrun];
         }
         if (!ok) break;
@@ -469,11 +516,15 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         if (gens[i].p && gens[i].exit < 0) stop(gens[i].p);
 
     // 2. link
+    uint64_t link_start = plat_now_ns();
     if (ok) {
         if (o->progress) o->progress(shown > 0.95 ? shown : 0.95, "Finishing...");
         char rsp[1100], log[1100];
         snprintf(rsp, sizeof rsp, "%s" SEP "link.rsp", work);
         snprintf(log, sizeof log, "%s" SEP "link.log", work);
+        // in name order, not the order the files were compiled in (which the generators' timing decides): the same
+        // game code makes the same library, so a crash's offset in it means the same function in every player's
+        qsort(units.u, units.n, sizeof *units.u, unit_by_obj);
         FILE *f = fopen(rsp, "wb");
         if (f) {
             for (int k = 0; k < units.n; k++) {  // (forward slashes: the response file's backslashes are escapes)
@@ -533,9 +584,20 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         }
         if (f) fclose(f);
     }
-    free(units.u);
+    double link_secs = (double)(plat_now_ns() - link_start) / 1e9;
     rt_remove_game_file(game_dir, ".gamebuild");  // the C, the objects, the logs
     LOG("[gamebuild] %s in %.0fs\n", ok ? "done" : "failed", (double)(plat_now_ns() - t0) / 1e9);
+    if (ok) {  // where the time went (a slow setup's log shows which step)
+        char gens_s[200] = "";
+        for (int i = 0, n = 0; i < GAME_NMODULES; i++)
+            n += snprintf(gens_s + n, sizeof gens_s - n, "%s%s %.1f s", i ? ", " : "", gens[i].name,
+                          (double)gen_end[i] / 1e9);
+        LOG("[gamebuild] generator done at: %s; %d files compiled from %.1f s to %.1f s (%d of one function first; %.0f s "
+            "of compiling, longest %.1f s: %s); linked in %.1f s\n", gens_s, units.n - 1, (double)first_compile / 1e9,
+            (double)last_compile / 1e9, heavy_n, (double)compile_sum / 1e9, (double)longest / 1e9, longest_name,
+            link_secs);
+    }
+    free(units.u);
     if (ok && o->progress) o->progress(1, "Finishing...");
     return ok;
 }
