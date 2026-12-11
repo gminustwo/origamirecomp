@@ -9,7 +9,8 @@
 (Apple Silicon) and Linux, including the Steam Deck. The game's code is statically recompiled.
 
 Chat and news: the project's Discord server, https://discord.gg/RKHtppyDE9 (also **DISCORD** on the start screen; bug
-reports and feature requests go on [Issues](https://github.com/gminustwo/origamirecomp/issues), below).
+reports go on [Issues](https://github.com/gminustwo/origamirecomp/issues), below, and feature requests on
+[Discussions](https://github.com/gminustwo/origamirecomp/discussions/categories/feature-requests)).
 To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar) (also **BUY ME A COFFEE** on the start
 screen).
 
@@ -146,8 +147,8 @@ GitHub account (a code to enter at github.com/login/device), so the report is yo
 you can add screenshots there.
 
 Or open an issue on the [Issues](https://github.com/gminustwo/origamirecomp/issues/new/choose) page and pick **Bug
-report** (or **Feature request** for an idea): the form asks for what helps. Please check the open issues first, and
-report one problem per issue. What to have at hand:
+report**: the form asks for what helps. Please check the open issues first, and report one problem per issue. What to
+have at hand:
 
 - **The version**: in the lower right corner of the start screen, e.g. "Version 0.0.3", and on the log's first line.
   A newer version may already fix it: the start screen offers it (**UPDATE TO ...**).
@@ -169,6 +170,10 @@ report one problem per issue. What to have at hand:
   display, aspect ratio and frame rate, HDR and the upscaler, mods or a texture pack, your CPU and graphics card.
 - **A screenshot or a short video** for anything you can see. For a graphics problem, press **F9** at the spot: it
   saves a capture of that frame in OrigamiRecomp's folder (zip it up).
+
+Ideas and feature requests go on
+[Discussions > Feature Requests](https://github.com/gminustwo/origamirecomp/discussions/categories/feature-requests)
+instead, where others can upvote them; if someone asked already, upvote theirs.
 
 ## Credits
 
