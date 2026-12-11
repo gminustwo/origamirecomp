@@ -219,6 +219,25 @@ def _whole_step_arg(gen, a):
 for _a in WHOLE_STEP_ARGS:
     PATCHES[_a] = _whole_step_arg
 
+# Mario's jump (0x7000581060, x0 his controller, x8 = [x0 + 0x40] its record, y at +0x34): a loop runs once per vsync
+# of the frame step - `s2 = step; do { tick; displacement += the filter's output; s2 -= 1 } while (s2 > 0)` - then keeps
+# the frame's displacement within half the step times a top speed. A step of 1.02 ran it twice and the cap (0.51 x top
+# speed) cut that frame's two ticks to one: from 60 FPS, with the step as measured, a jump came out 15% lower and 30%
+# shorter. Both reads of the step (`ldr s2, [x10, #0x10]` before the loop, `ldr s2, [x9, #0x10]` for the cap) get the
+# whole steps of rt_whole_steps: as many ticks as vsyncs have passed, the cap their count.
+JUMP_STEP_READS = {0x700058107c: (0xbd401142, 10), 0x70005810f8: (0xbd401122, 9)}
+
+
+def _jump_step(gen, a):
+    word, base = JUMP_STEP_READS[a]
+    assert gen.word(a) == word, f'{a:#x}: not ldr s2, [x{base}, #0x10]'
+    return (_own(gen, a) + f' {{ extern int32_t rt_whole_steps(uint64_t, float); '
+            f'FP_SETS(2, (float)rt_whole_steps(c->x[{base}] + 0x10ull, VSF32(2))); }}')
+
+
+for _a in JUMP_STEP_READS:
+    PATCHES[_a] = _jump_step
+
 # Scripts' frames above 30 FPS (runtime/hle/game.c rt_script_next_frame): the AngelScript natives as the game
 # registers them (main's tables of declaration + function: e.g. "void next_frame()" at 0x7000afd897 for 0x70005c5db0).
 # next_frame() (0x70005c5db0) takes its script thread's clock's step - `ldr s8, [x8]`, the thread in x22 - and goes on
