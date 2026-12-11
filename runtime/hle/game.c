@@ -594,7 +594,9 @@ bool widescreen_allowed(void) { return g_settings.aspect == ASPECT_UNLOCKED && !
 // into it. The Video tab's resolutions go by the 3D's lines: Match display draws it at the screen's own resolution,
 // not five sixths of it and stretched (issue #8: a 1440-line screen got 1200), and 900p is the Switch's own.
 // Handheld (1152 x 648 in 1280 x 720): 1, the picture's lines as before - the Steam Deck's light mode keeps its cost.
-double game_scene_scale(void) { return am_handheld() ? 1.0 : 900.0 / 1080.0; }
+// Here always 1: the 3D's targets are drawn at the picture's lines already (textures.c stretch_3d_factor), so the 3D's
+// lines are the picture's and the game's 1.2x sharpening stretch is a copy (exec.c copy_instead_of_stretch).
+double game_scene_scale(void) { return 1.0; }
 
 // NVIDIA DLSS and AMD FSR 3 / 4 (exec.c tu_kind, the Video tab): not in this game yet. They take the scene's depth at
 // the presented image's size, as Metroid Prime Remastered's (where they came from) draws its 3D; this game draws its
