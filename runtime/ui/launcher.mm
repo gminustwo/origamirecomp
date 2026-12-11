@@ -111,7 +111,7 @@ static const uint8_t BUILD_ID[8] = {0xe7, 0x43, 0x95, 0xf0, 0x66, 0xfd, 0x8c, 0x
 // The release tag this build is (also names the release files; Makefile / tools/bundle_macos.sh / make_dmg.sh read
 // it): v<major>.<minor>.<patch>; playtest builds add a letter (v0.1.0a). The start screen asks GitHub for the newest
 // release (runtime/update.c).
-#define LARECOMP_VERSION "v0.1.4"
+#define LARECOMP_VERSION "v0.1.5b"
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (the log's first line: runtime/main.c)
 extern "C" void input_gamecube_update(void);  // runtime/hle/input.c
 // The project's Discord server (the README's invite): the start screen's DISCORD. Chat and news only - bug reports go
@@ -1885,7 +1885,10 @@ extern "C" void launcher_run(const char *root) {
     while (!play) {
         ls_step("updating the window and the game files' state");
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
-        vk_preload_start();  // (on from the start, or just turned on in Settings: starts now, once)
+        // (on from the start, or just turned on in Settings: starts now, once) - once the game is set up: before that
+        // the shipped shader list can't read the game's files, and a pre-load started then would find nothing for
+        // the whole session (issue #8: Setup, then Play, at 0 shaders pre-loaded - an 8 s freeze in the castle)
+        if (status.empty()) vk_preload_start();
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);

@@ -493,6 +493,8 @@ static bool choice(const char *label, int *value, const char *const *names, int 
 }
 
 extern "C" double output_scale_dynamic_factor(void);
+extern "C" bool game_temporal_upscalers(void);  // runtime/hle/game.c: DLSS and FSR 3 / 4 work in this game
+extern "C" double game_scene_scale(void);       // (the 3D's lines over the picture's: under 1, the picture larger)
 extern "C" void vk_shader_record_counts(int *programs, int *pipelines);  // runtime/nvn/vulkan/exec.c
 extern "C" int texmods_count(void);                                      // runtime/nvn/vulkan/texmods.c
 extern "C" const char *texmods_folder(void);
@@ -639,7 +641,8 @@ static void tab_display(void) {
                                       "screen renders 4K). Dynamic: as sharp as your GPU keeps at full speed. 900p: the "
                                       "Switch's own. 1080p-8K: that many lines, whatever the window - more than the "
                                       "screen has is scaled down (supersampling, smoother edges). 75%% / 50%% / 25%%: a "
-                                      "share of the display, for slower machines.\n\nRendering at %.0f x %.0f.", rw, rh);
+                                      "share of the display, for slower machines.\n\nThe 3D renders at %.0f x %.0f%s.", rw, rh,
+                         g_settings.handheld ? "" : " (its menus and text a fifth larger, as on the Switch)");
         if (g_settings.res_mode == RES_DYNAMIC)
             snprintf(d + n, sizeof d - n, " Dynamic: %.0f%% of the display right now.", output_scale_dynamic_factor() * 100);
         if (opt_choice("Internal resolution", &ri, res, NRES, RES_MATCH_AT, d, false)) {
@@ -650,7 +653,7 @@ static void tab_display(void) {
     // NVIDIA DLSS (runtime/nvn/dlss.h): offered when origamirecomp_ngx.dll is next to the executable (Windows) or it was
     // built in (Linux); it takes over from the upscaler and anti-aliasing below, which stay for when it can't run
     bool dl_on = false;
-    if (dlss_compiled()) {
+    if (dlss_compiled() && game_temporal_upscalers()) {
         bool avail = dlss_available();
         char d[900];
         snprintf(d, sizeof d,
@@ -670,7 +673,7 @@ static void tab_display(void) {
     {   // (Eden's Window Adapting Filters: exec.c post_resample; FSR 1's own passes; FSR 3 / 4 where they run)
         const char *ups[16];
         int upv[16], nu = 0;
-        bool f3 = fsr_available(3), f4 = fsr_available(4);
+        bool f3 = game_temporal_upscalers() && fsr_available(3), f4 = game_temporal_upscalers() && fsr_available(4);
         fsr_any = f3 || f4;
         static const struct { const char *n; int v; } base[] = {
             {"Nearest neighbor", UPSCALE_NEAREST}, {"Bilinear", UPSCALE_BILINEAR}, {"Bicubic", UPSCALE_BICUBIC},
@@ -709,11 +712,20 @@ static void tab_display(void) {
                  "\n\nTurning and walking stay sharp; things that move on their own (enemies, shots) can leave faint "
                  "trails. Menus and movies use FSR 1.");
 #ifdef _WIN32
-        if (n < sizeof udm) n += (size_t)snprintf(udm + n, sizeof udm - n, "\n\nAMD FSR 3 / 4: %s.", fsr_status());
+        if (game_temporal_upscalers() && n < sizeof udm)
+            n += (size_t)snprintf(udm + n, sizeof udm - n, "\n\nAMD FSR 3 / 4: %s.", fsr_status());
 #endif
+        // (docked, the game's picture - its menus and text - is drawn a fifth larger than its 3D: at Match display
+        // larger than the window, so scaled down with this filter; output_scale.c)
+        bool match_down = g_settings.res_mode == RES_MATCH && game_scene_scale() < 0.999;
         if (dl_on) {
             if (n < sizeof udm) snprintf(udm + n, sizeof udm - n, "\n\nNot used while NVIDIA DLSS is on.");
             opt_disable_next();
+        } else if (match_down) {
+            if (n < sizeof udm)
+                snprintf(udm + n, sizeof udm - n, "\n\nAt Match display the 3D renders at your display's resolution "
+                         "and the game's menus and text a fifth larger, as on the Switch: this filter scales them down "
+                         "(AMD FSR 1: with Area).");
         } else if (g_settings.res_mode == RES_MATCH && !f3 && !f4) {  // (renders at the window's size: nothing to scale)
             if (n < sizeof udm)
                 snprintf(udm + n, sizeof udm - n, "\n\nNot used at Match display: the game already renders at your display's resolution.");

@@ -386,6 +386,15 @@ static void create_image(NvnTexture *t, TexBackend *b, bool render) {
         tw = (uint32_t)lroundf(tw * b->sx); th = (uint32_t)lroundf(th * b->sy);
         if (tw < 1) tw = 1;
         if (th < 1) th = 1;
+        static struct { uint32_t w, h, tw, th; } seen[32];  // (each size of the game's scaled targets at each scale,
+        static int nseen;                                    // once: what draws where; the first 32)
+        bool known = false;
+        for (int i = 0; i < nseen; i++)
+            known |= seen[i].w == t->width && seen[i].h == t->height && seen[i].tw == tw && seen[i].th == th;
+        if (!known && nseen < 32) {
+            seen[nseen].w = t->width, seen[nseen].h = t->height, seen[nseen].tw = tw, seen[nseen++].th = th;
+            LOG("[scale] the game's %ux%u targets drawn at %ux%u\n", t->width, t->height, tw, th);
+        }
     }
     VkImageType type = VK_IMAGE_TYPE_2D;
     uint32_t layers = 1, depth = 1;
