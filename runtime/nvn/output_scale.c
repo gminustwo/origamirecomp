@@ -8,6 +8,8 @@
 //   .75x / .50x / .25x  of Match display (scaled up to the window - with AMD FSR 1 when chosen)
 //   Dynamic        Match display, lowered in steps while the GPU can't hold 60 fps and raised again when it can
 //                  (each change reallocates the render targets: a short hitch, so it changes rarely, with hysteresis)
+// The lines are the game's 3D's (game_scene_scale, runtime/hle/game.c: docked it draws the 3D at 900 lines in its 1080-line
+// picture), so the picture's targets are drawn that much larger and the present scales them down to the window.
 // Test overrides: LARECOMP_SCALE=<f> (render height = the game's x f), LARECOMP_WIDE_TEST=<f> (forced shape).
 #include <math.h>
 #include <stdlib.h>
@@ -74,13 +76,16 @@ void output_scale(double dw, double dh, double bw, double bh, bool reshape_allow
     // the game's shape, with bars)
     bool reshape = reshape_allowed && shape > 1.005;
     if (!reshape) shape = 1.0;
-    // render height in units of the game's own (bh lines)
+    // render height in units of the game's own (bh lines), its 3D's lines (bh x scene) as many as asked for
+    extern double game_scene_scale(void);
+    double scene = game_scene_scale();
+    if (!(scene > 0.1 && scene <= 1)) scene = 1;
     double h;
     int mode = g_settings.res_mode;
     if (forced > 0) h = forced;
-    else if (mode == RES_FIXED) h = g_settings.res_lines / bh;
+    else if (mode == RES_FIXED) h = g_settings.res_lines / (bh * scene);
     else {
-        h = reshape ? dh / bh : fit;  // Match display
+        h = (reshape ? dh / bh : fit) / scene;  // Match display
         if (mode == RES_DYNAMIC) { dyn_update(now, gpu_ms); h *= g_dyn; }
         else if (mode == RES_Q75) h *= 0.75;
         else if (mode == RES_Q25) h *= 0.25;
@@ -92,7 +97,7 @@ void output_scale(double dw, double dh, double bw, double bh, bool reshape_allow
     if (cap < 1.0) { sx *= cap; sy *= cap; }
     o->sx = sx; o->sy = sy; o->shape = shape;
     g_shape = shape;
-    g_render_w = round(bw * sx); g_render_h = round(bh * sy);
+    g_render_w = round(bw * sx * scene); g_render_h = round(bh * sy * scene);  // (the 3D's: the Video tab's "Rendering at")
     // where the image goes in the window: fills it when reshaped, else a fitted box of the game's shape
     if (reshape) { o->vw = dw; o->vh = dh; }
     else { o->vw = bw * fit; o->vh = bh * fit; }

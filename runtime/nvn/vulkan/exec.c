@@ -1590,11 +1590,16 @@ static struct {
     const TexBackend *hud_of;   // the image it is of (hud_valid)
     bool hud_valid;
     const TexBackend *shown[3]; // the last frames' presented images
+    uint32_t any_w, any_h;      // the largest depth target drawn into this frame, whatever its size (why not, below)
+    uint32_t idle_w, idle_h;    // the largest one over the frames the chosen upscaler had none to take
+    int idle, idle_kind;        // frames in a row it had none (of that kind); logged once a choice, at 300
 } dl;
 
 // Which temporal upscaler takes the frames: 0 none, 1 NVIDIA DLSS (its checkbox wins), 3 / 4 AMD FSR 3 / FSR 4 (the
 // Upscaler choice; FSR 4 where this GPU has it, else FSR 3)
 static int tu_kind(void) {
+    extern bool game_temporal_upscalers(void);  // runtime/hle/game.c
+    if (!game_temporal_upscalers()) return 0;
     if (g_settings.dlss && dlss_available()) return 1;
     if (g_settings.upscaler == UPSCALE_FSR4 && fsr_available(4)) return 4;
     if ((g_settings.upscaler == UPSCALE_FSR4 || g_settings.upscaler == UPSCALE_FSR3) && fsr_available(3)) return 3;
@@ -1612,6 +1617,9 @@ static bool dlss_depth_ok(const TexBackend *b) {
 static void dlss_note_draw(NvnTexture *t, uint8_t fn) {
     if (!dlss_wanted() || !t) return;
     TexBackend *b = t->backend;
+    if (b && b->image && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && b->layers <= 1 && b->samples <= 1 &&
+        (uint64_t)b->width * b->height > (uint64_t)dl.any_w * dl.any_h)
+        dl.any_w = b->width, dl.any_h = b->height;
     if (!dlss_depth_ok(b)) return;
     dl.depth = b;
     dl.drawn = true;
@@ -6358,24 +6366,38 @@ static void job_to_front(Job **head, Job **tail, pthread_mutex_t *lock, void *ar
 // below). Once that's spent the frame
 // goes on and its draws are left out until their builds are done: three model shaders that took 4 s each to build held
 // the game 12 s (user's session 2026-12-03; their jump tables are read now, translate.c clamp_before), and a build
-// that slow for any other reason mustn't stop the game either.
+// that slow for any other reason mustn't stop the game either. And each build is waited for that long in all, not
+// every frame: one compute shader that took 8.2 s to build got the frame's 500 ms again on each frame, 2 fps for 8 s
+// (issue #8, the castle's W0C1_HelpOlivia in a first session); now one 500 ms hitch, then its work is left out.
+typedef struct { void *job; uint64_t ns; } JobWait;
 static bool wait_built(_Atomic int *state, void *job, int kind) {
     static const uint64_t budget_ns[2] = {50000000ull, 500000000ull};
     static uint64_t frame_of = ~0ull, spent_ns[2];
-    static int nlog;
+    static int nlog, ngave;
+    static JobWait waited[64];  // (builds waited for so far, newest over the oldest: each one's time in all)
+    static unsigned nwaited;
     if (renderer_present_count() != frame_of) frame_of = renderer_present_count(), spent_ns[0] = spent_ns[1] = 0;
     if (spent_ns[kind] >= budget_ns[kind]) return atomic_load(state) == 1;
-    uint64_t t0 = plat_now_ns(), stop = t0 + budget_ns[kind] - spent_ns[kind];
+    JobWait *jw = NULL;
+    for (unsigned i = 0; i < 64 && i < nwaited; i++)
+        if (waited[i].job == job) { jw = &waited[i]; break; }
+    if (jw && jw->ns >= budget_ns[kind]) return atomic_load(state) == 1;  // (its wait is spent: left out until built)
+    if (!jw) jw = &waited[nwaited++ % 64], jw->job = job, jw->ns = 0;
+    uint64_t t0 = plat_now_ns(), stop = t0 + budget_ns[kind] - (spent_ns[kind] > jw->ns ? spent_ns[kind] : jw->ns);
     if (atomic_load(state) == 0) job_to_front(&tjobs_head, &tjobs_tail, &tjobs_lock, job);
     for (int n = 0; atomic_load(state) == 0 && plat_now_ns() < stop; n++) {
         if (n % 4 == 0) job_to_front(&jobs_head, &jobs_tail, &jobs_lock, job);
         plat_sleep_until_ns(plat_now_ns() + 250000);
     }
     spent_ns[kind] += plat_now_ns() - t0;
+    jw->ns += plat_now_ns() - t0;
     if (atomic_load(state) == 0 && nlog++ < 20)
         LOG("[slow] frame %llu: a %s build still running after the frame's %.0f ms of waiting: left out until it's done\n",
             (unsigned long long)renderer_present_count(), kind == WAIT_DRAW ? "shader" : "compute shader",
             budget_ns[kind] / 1e6);
+    if (atomic_load(state) == 0 && jw->ns >= budget_ns[kind] && ngave++ < 20)
+        LOG("[slow] frame %llu: that %s build waited for %.0f ms in all: not waited for again, frames go on without it\n",
+            (unsigned long long)renderer_present_count(), kind == WAIT_DRAW ? "shader" : "compute shader", jw->ns / 1e6);
     extern __thread uint64_t g_blocked_ns;
     g_blocked_ns += plat_now_ns() - t0;
     static int log = -1;  // (debug) LARECOMP_LOG_WAITS=1: waits over a millisecond
@@ -8140,6 +8162,7 @@ static void dlss_frame_end(const TexBackend *b, uint32_t ow, uint32_t oh) {
     dl.ready = dlss_wanted() && dlss_depth_for(b) != NULL && !dl.broken;
     dl.jx = dl.jy = 0;
     dl.depth = NULL; dl.drawn = false; dl.inv = dl.norm = 0; dl.snap_valid = false; dl.jit_done = false;
+    dl.any_w = dl.any_h = 0;
     memcpy(dl.vp_prev, dl.vp, sizeof dl.vp);
     dl.vp_prev_ok = dl.vp_ok;
     dl.vp_ok = false;
@@ -8161,6 +8184,19 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, double ow_d, 
     TexBackend *dsrc = tk && b->samples == 1 && b->width >= 64 && b->height >= 64 && ow >= b->width && oh >= b->height
                            ? dlss_depth_for(b) : NULL;
     bool dlss = dsrc != NULL;  // (any temporal upscaler: tk says which)
+    {   // the chosen one with no frame to take for 300 frames in a row: why, once a choice (issue #8: FSR 3 chosen for
+        // three minutes, never running, and the log didn't say). It takes the depth of the game image's own size.
+        if (tk != dl.idle_kind) dl.idle_kind = tk, dl.idle = 0, dl.idle_w = dl.idle_h = 0;
+        if (tk && !dsrc) {
+            if ((uint64_t)dl.any_w * dl.any_h > (uint64_t)dl.idle_w * dl.idle_h) dl.idle_w = dl.any_w, dl.idle_h = dl.any_h;
+            if (++dl.idle == 300) {
+                char largest[64] = "no depth drawn into";
+                if (dl.idle_w) snprintf(largest, sizeof largest, "the largest depth drawn into is %ux%u", dl.idle_w, dl.idle_h);
+                LOG("[post] %s chosen but not running for 300 frames: it needs the scene's depth at the game image's size "
+                    "(%ux%u here); %s\n", tk == 1 ? "DLSS" : tk == 4 ? "FSR 4" : "FSR 3", b->width, b->height, largest);
+            }
+        } else if (dsrc) dl.idle = 0, dl.idle_w = dl.idle_h = 0;
+    }
     bool smaa = g_settings.antialias == AA_SMAA && !dlss, fxaa = g_settings.antialias == AA_FXAA && !dlss;
     // the Window filter: FSR 1 (also for FSR 3 / 4 where they don't take the frame) scales up only - down, Area; the
     // others resample both ways; bilinear is the window's own draw

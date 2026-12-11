@@ -173,11 +173,11 @@ void settings_steam_deck_preset(int fps) {
     // Performance: the Switch's handheld mode at the screen's resolution - its 3D at 1152 x 648 instead of 1600 x 900,
     // and its tiled lighting, a compute pass over every one of the game's pixels whatever the internal resolution,
     // half the work (14 -> 7.4 ms on Overlook Tower 2F). Uncapped there: 81 fps (75% gave only 3.5% more than Match).
-    // Quality: the docked picture whole - the game's 1600 x 900 3D and 1080p menus (1080p: the game image at its own
-    // size), scaled down to the screen (FSR 1's setting downscales with the area filter: exec.c post), SMAA, 16x
-    // filtering - at the game's own 30 fps.
+    // Quality: the docked picture whole - the game's 1600 x 900 3D and 1080p menus (900p: the 3D at its own 900 lines,
+    // output_scale.c game_scene_scale), scaled down to the screen (FSR 1's setting downscales with the area filter:
+    // exec.c post), SMAA, 16x filtering - at the game's own 30 fps.
     g_settings.res_mode = quality ? RES_FIXED : RES_MATCH;
-    if (quality) g_settings.res_lines = 1080;
+    if (quality) g_settings.res_lines = 900;
     g_settings.upscaler = UPSCALE_FSR1;
     g_settings.antialias = quality ? AA_SMAA : AA_OFF;
     g_settings.aniso = quality ? 16 : 2;

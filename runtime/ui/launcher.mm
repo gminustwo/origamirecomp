@@ -1885,7 +1885,10 @@ extern "C" void launcher_run(const char *root) {
     while (!play) {
         ls_step("updating the window and the game files' state");
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
-        vk_preload_start();  // (on from the start, or just turned on in Settings: starts now, once)
+        // (on from the start, or just turned on in Settings: starts now, once) - once the game is set up: before that
+        // the shipped shader list can't read the game's files, and a pre-load started then would find nothing for
+        // the whole session (issue #8: Setup, then Play, at 0 shaders pre-loaded - an 8 s freeze in the castle)
+        if (status.empty()) vk_preload_start();
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
