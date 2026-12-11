@@ -29,6 +29,7 @@ Settings g_settings = {
     .rumble_strength = 1.0f,
     .hd_rumble = true,
     .check_updates = true,
+    .setup_all_cores = true,
     .discord = true,
     .achievements = false,  // (off until the player turns them on: no popups over the game)
     .deadzone = {0.05f, 0.05f},
@@ -172,11 +173,11 @@ void settings_steam_deck_preset(int fps) {
     // Performance: the Switch's handheld mode at the screen's resolution - its 3D at 1152 x 648 instead of 1600 x 900,
     // and its tiled lighting, a compute pass over every one of the game's pixels whatever the internal resolution,
     // half the work (14 -> 7.4 ms on Overlook Tower 2F). Uncapped there: 81 fps (75% gave only 3.5% more than Match).
-    // Quality: the docked picture whole - the game's 1600 x 900 3D and 1080p menus (1080p: the game image at its own
-    // size), scaled down to the screen (FSR 1's setting downscales with the area filter: exec.c post), SMAA, 16x
-    // filtering - at the game's own 30 fps.
+    // Quality: the docked picture whole - the game's 1600 x 900 3D and 1080p menus (900p: the 3D at its own 900 lines,
+    // output_scale.c game_scene_scale), scaled down to the screen (FSR 1's setting downscales with the area filter:
+    // exec.c post), SMAA, 16x filtering - at the game's own 30 fps.
     g_settings.res_mode = quality ? RES_FIXED : RES_MATCH;
-    if (quality) g_settings.res_lines = 1080;
+    if (quality) g_settings.res_lines = 900;
     g_settings.upscaler = UPSCALE_FSR1;
     g_settings.antialias = quality ? AA_SMAA : AA_OFF;
     g_settings.aniso = quality ? 16 : 2;
@@ -377,6 +378,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "check_updates")) g_settings.check_updates = atoi(val) != 0;
+        else if (!strcmp(key, "setup_all_cores")) g_settings.setup_all_cores = atoi(val) != 0;
         else if (!strcmp(key, "discord_status")) g_settings.discord = atoi(val) != 0;
         else if (!strcmp(key, "achievements")) g_settings.achievements = atoi(val) != 0;
         else if (!strcmp(key, "completion_hidden")) g_settings.completion_hidden = atoi(val) != 0;
@@ -528,6 +530,7 @@ static void write_settings(void *o) {
     }
     put(o, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
     put(o, "check_updates = %d\n", g_settings.check_updates);
+    put(o, "setup_all_cores = %d\n", g_settings.setup_all_cores);
     bind_settings_save(put, o);
 }
 

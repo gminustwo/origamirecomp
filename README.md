@@ -9,7 +9,8 @@
 (Apple Silicon) and Linux, including the Steam Deck. The game's code is statically recompiled.
 
 Chat and news: the project's Discord server, https://discord.gg/RKHtppyDE9 (also **DISCORD** on the start screen; bug
-reports and feature requests go on [Issues](https://github.com/gminustwo/origamirecomp/issues), below).
+reports go on [Issues](https://github.com/gminustwo/origamirecomp/issues), below, and feature requests on
+[Discussions](https://github.com/gminustwo/origamirecomp/discussions/categories/feature-requests)).
 To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar) (also **BUY ME A COFFEE** on the start
 screen).
 
@@ -31,8 +32,8 @@ screen).
   running at their own speed at every rate; V-Sync on or off
 - Ultrawide and any aspect ratio: the world drawn as wide as the window, the HUD out at the screen's sides (or a 21:9
   frame's, or the 16:9 middle), and the menus and battles laid out for it (21:9 and 32:9)
-- Any resolution up to 4K and beyond, AMD FSR 1 upscaling, SMAA anti-aliasing, anisotropic texture filtering; on
-  Windows also AMD FSR 3 and FSR 4 where your graphics card runs them
+- Any resolution up to 4K and beyond (Match display draws the 3D at your screen's own resolution; 4K or 8K on a
+  smaller screen is supersampled), AMD FSR 1 upscaling, SMAA anti-aliasing, anisotropic texture filtering
 - Handheld mode (Video tab): the game draws what a Switch draws away from its dock, its 3D at 1152 x 648 and the
   picture at 1280 x 720. Much lighter for the graphics card, and sharper than the docked picture scaled down on a
   720p or 800p screen
@@ -84,7 +85,10 @@ screen).
    Documents or a games folder - not Program Files).
 2. Run `origamirecomp.exe`. The start screen asks for your game files: choose the folder that holds `exefs` and
    `romfs` (or your `.nup` package), then **Set up**. You can also type its path, or drag the folder or package onto
-   the window. It recompiles the game on your PC. This happens once and takes several minutes.
+   the window. It recompiles the game on your PC. This happens once and takes a few minutes.
+   **Use all processor cores**, above **Set up** (on by default), recompiles on every core of your CPU. If setup
+   fails, or your PC freezes or restarts during it, turn it off: setup then uses half of the cores, which takes longer
+   but is easier on the processor. It's also in Settings > Prelaunch.
 3. Press **Play**.
 
 Everything OrigamiRecomp writes - your saves, settings and logs (in `user`), the game files it set up - stays in its
@@ -143,8 +147,8 @@ GitHub account (a code to enter at github.com/login/device), so the report is yo
 you can add screenshots there.
 
 Or open an issue on the [Issues](https://github.com/gminustwo/origamirecomp/issues/new/choose) page and pick **Bug
-report** (or **Feature request** for an idea): the form asks for what helps. Please check the open issues first, and
-report one problem per issue. What to have at hand:
+report**: the form asks for what helps. Please check the open issues first, and report one problem per issue. What to
+have at hand:
 
 - **The version**: in the lower right corner of the start screen, e.g. "Version 0.0.3", and on the log's first line.
   A newer version may already fix it: the start screen offers it (**UPDATE TO ...**).
@@ -166,6 +170,10 @@ report one problem per issue. What to have at hand:
   display, aspect ratio and frame rate, HDR and the upscaler, mods or a texture pack, your CPU and graphics card.
 - **A screenshot or a short video** for anything you can see. For a graphics problem, press **F9** at the spot: it
   saves a capture of that frame in OrigamiRecomp's folder (zip it up).
+
+Ideas and feature requests go on
+[Discussions > Feature Requests](https://github.com/gminustwo/origamirecomp/discussions/categories/feature-requests)
+instead, where others can upvote them; if someone asked already, upvote theirs.
 
 ## Credits
 
