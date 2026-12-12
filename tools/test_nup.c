@@ -34,7 +34,7 @@ static size_t zframe(uint8_t *out, const uint8_t *d, size_t n) {
 
 // Titles: each an exefs list and a romfs list. romfs entries with dir=1 open a folder holding the entries after it up to
 // one named ".." (a marker, not written). Layout: root dir 0, then per title exefs, romfs and their folders.
-typedef struct { uint32_t version; F *exefs; int ne; F *romfs; int nr; } T;
+typedef struct { uint32_t version; F *exefs; int ne; F *romfs; int nr; int kind; } T;  // (kind 1: an update; nr -1: no romfs)
 static size_t build(T *t, int nt, const char *bad_name, int cut) {
     memset(buf, 0, sizeof buf), len = 0;
     // nodes: dirs first, then files
@@ -102,7 +102,8 @@ static size_t build(T *t, int nt, const char *bad_name, int cut) {
     for (int i = 0; i < nt; i++) {
         size_t o = 0xb0 + 0x40 * (size_t)i;
         p64(o, 0x0100000000000000ull + (uint64_t)i), p32(o + 8, 0), p32(o + 12, (uint32_t)title_dirs[i][0]);
-        p32(o + 16, (uint32_t)title_dirs[i][1]), p32(o + 20, t[i].version);
+        p32(o + 16, t[i].nr < 0 ? 0xffffffffu : (uint32_t)title_dirs[i][1]), p32(o + 20, t[i].version);
+        buf[o + 24] = (uint8_t)t[i].kind;
     }
     for (int d = 0; d < nd; d++) {
         size_t o = dirs_at + 24 * (size_t)d;
@@ -150,11 +151,11 @@ int main(int argc, char **argv) {
     memcpy(main_a + 0x40, want, 8), memcpy(main_b + 0x40, other, 8);
     const uint8_t npdm[] = "META npdm", pak[] = "a world's pak, stored as a zstd frame", txt[] = "a plain file";
     F ex_a[] = {{"main", main_a, sizeof main_a, 1, 0}, {"main.npdm", npdm, sizeof npdm, 0, 0}};
-    F ro_a[] = {{"Worlds", 0, 0, 0, 1}, {"MP1", 0, 0, 0, 1}, {"Intro.pak", pak, sizeof pak, 1, 0}, {"..", 0, 0, 0, 1},
+    F ro_a[] = {{"mobj", 0, 0, 0, 1}, {"MP1", 0, 0, 0, 1}, {"Intro.pak", pak, sizeof pak, 1, 0}, {"..", 0, 0, 0, 1},
                 {"..", 0, 0, 0, 1}, {"BAD", txt, sizeof txt, 0, 0}};
     F ex_b[] = {{"main", main_b, sizeof main_b, 0, 0}};
-    F ro_b[] = {{"Worlds", 0, 0, 0, 1}, {"..", 0, 0, 0, 1}};
-    T base = {0, ex_a, 2, ro_a, 6}, update = {65536, ex_b, 1, ro_b, 2};
+    F ro_b[] = {{"mobj", 0, 0, 0, 1}, {"..", 0, 0, 0, 1}};
+    T base = {0, ex_a, 2, ro_a, 6, 0}, update = {65536, ex_b, 1, ro_b, 2, 1};
     char why[256];
 
     // a base game and an update: the base's build is the one taken, its files written as they were
@@ -168,8 +169,30 @@ int main(int argc, char **argv) {
     assert(r == NUP_OK);
     snprintf(p, sizeof p, "%s/exefs/main", ex), assert(same(p, main_a, sizeof main_a));
     snprintf(p, sizeof p, "%s/exefs/main.npdm", ex), assert(same(p, npdm, sizeof npdm));
-    snprintf(p, sizeof p, "%s/Worlds/MP1/Intro.pak", ro), assert(same(p, pak, sizeof pak));
+    snprintf(p, sizeof p, "%s/mobj/MP1/Intro.pak", ro), assert(same(p, pak, sizeof pak));
     snprintf(p, sizeof p, "%s/readme.txt", ro), assert(same(p, txt, sizeof txt));
+
+    // the update's build wanted: its exefs alone, its romfs (only what it changed and added) over the base's
+    const uint8_t pak2[] = "the same pak, changed by the update", more[] = "a file the update adds";
+    F ro_u[] = {{"mobj", 0, 0, 0, 1}, {"MP1", 0, 0, 0, 1}, {"Intro.pak", pak2, sizeof pak2, 1, 0}, {"More.pak", more, sizeof more, 0, 0},
+                {"..", 0, 0, 0, 1}, {"..", 0, 0, 0, 1}};
+    T changes = {65536, ex_b, 1, ro_u, 6, 1}, code_only = {65536, ex_b, 1, NULL, -1, 1};
+    for (int i = 0; i < 4; i++) {  // (in either order in the package)
+        T *u = i & 1 ? &code_only : &changes, two[2] = {i & 2 ? *u : base, i & 2 ? base : *u};
+        write_file(pkg, build(two, 2, "readme.txt", 0));
+        snprintf(ex, sizeof ex, "%s/x5_%d", argv[1], i), mk(ex);
+        snprintf(p, sizeof p, "%s/exefs", ex), snprintf(ro, sizeof ro, "%s/romfs", ex);
+        r = nup_extract(pkg, other, 8, p, ro, NULL, why, sizeof why);
+        if (r) printf("update %d: %d %s\n", i, r, why);
+        assert(r == NUP_OK);
+        snprintf(p, sizeof p, "%s/exefs/main", ex), assert(same(p, main_b, sizeof main_b));
+        struct stat s;
+        snprintf(p, sizeof p, "%s/exefs/main.npdm", ex), assert(stat(p, &s) != 0);
+        snprintf(p, sizeof p, "%s/readme.txt", ro), assert(same(p, txt, sizeof txt));
+        snprintf(p, sizeof p, "%s/mobj/MP1/Intro.pak", ro);
+        assert(i & 1 ? same(p, pak, sizeof pak) : same(p, pak2, sizeof pak2));
+        snprintf(p, sizeof p, "%s/mobj/MP1/More.pak", ro), assert(i & 1 ? stat(p, &s) != 0 : same(p, more, sizeof more));
+    }
 
     // only the update's build there: the version wanted isn't, and why lists what is
     write_file(pkg, build(&update, 1, NULL, 0));

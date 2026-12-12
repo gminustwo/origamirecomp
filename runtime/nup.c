@@ -2,7 +2,8 @@
 // reads them (its src-tauri/src/nup.rs; little-endian):
 //   0x00  "NUP\x01"; 0x40: u64 the whole file's size (0: not given)
 //   0x80  the table of contents: "TOC\x01", u32 titles, u64 dirs, u64 files, u64 the names' offset from 0x80, u64 their size
-//   0xb0  the titles, 0x40 bytes each: u64 title ID, u32 root dir, u32 exefs dir, u32 romfs dir, u32 version
+//   0xb0  the titles, 0x40 bytes each: u64 title ID, u32 root dir, u32 exefs dir, u32 romfs dir, u32 version, u8 kind
+//         (0 the base game, at most one; 1 an update: its romfs is laid over the base's, file by file)
 //         then the dirs, 24 bytes each: u32 name offset, u32 name length, u32 first child, u32 children, u64
 //         then the files, 80 bytes each: u32 name offset, u32 name length, u64 size, u64 data offset (from the file's
 //         start), u64 stored size, a hash, and at +64 u8 how it's stored: 0 as is, 1 zstd
@@ -33,6 +34,7 @@
 #include "../third_party/zstd/zstd.h"
 
 #define NONE 0xffffffffu
+enum { KIND_BASE = 0, KIND_UPDATE = 1 };
 #define CHUNK (1u << 20)
 
 typedef struct {
@@ -184,23 +186,28 @@ static uint32_t child_named(Pkg *p, uint32_t d, const char *name, bool want_dir)
     return NONE;
 }
 
-static int tree_bytes(Pkg *p, uint32_t d, int depth, uint64_t *sum) {
+// Both below leave out what `over` has - a dir of the update laid over this one (NONE: nothing is): the update's file of
+// that name is the one used.
+static int tree_bytes(Pkg *p, uint32_t d, uint32_t over, int depth, uint64_t *sum) {
     uint64_t first, count;
     if (depth > 32 || !children(p, d, &first, &count)) return fail(p, NUP_UNREADABLE, "its folders are damaged");
     for (uint64_t k = 0; k < count; k++) {
         uint64_t node = p->kids[first + k];
-        if (node < p->nd) {
-            if (tree_bytes(p, (uint32_t)node, depth + 1, sum)) return p->err;
-        } else if (node - p->nd < p->nf) {
-            *sum += u64le(file_rec(p, node - p->nd) + 8);
-        } else {
-            return fail(p, NUP_UNREADABLE, "its folders are damaged");
+        bool is_dir = node < p->nd;
+        const uint8_t *r = is_dir ? dir_rec(p, node) : file_rec(p, node - p->nd);
+        char name[256];
+        if (!r) return fail(p, NUP_UNREADABLE, "its folders are damaged");
+        uint32_t by = over != NONE && node_name(p, r, name, sizeof name) ? child_named(p, over, name, is_dir) : NONE;
+        if (is_dir) {
+            if (tree_bytes(p, (uint32_t)node, by, depth + 1, sum)) return p->err;
+        } else if (by == NONE) {
+            *sum += u64le(r + 8);
         }
     }
     return 0;
 }
 
-static int extract_tree(Pkg *p, uint32_t d, const char *dst, int depth) {
+static int extract_tree(Pkg *p, uint32_t d, uint32_t over, const char *dst, int depth) {
     uint64_t first, count;
     if (depth > 32 || !children(p, d, &first, &count)) return fail(p, NUP_UNREADABLE, "its folders are damaged");
     nup_mkdir(dst);
@@ -214,10 +221,12 @@ static int extract_tree(Pkg *p, uint32_t d, const char *dst, int depth) {
         if (!r || !node_name(p, r, name, sizeof name)) return fail(p, NUP_UNREADABLE, "a file in it has no usable name");
         if (snprintf(path, sizeof path, "%s/%s", dst, name) >= (int)sizeof path)
             return fail(p, NUP_WRITE, "a path is too long: %s/%s", dst, name);
+        uint32_t by = over != NONE ? child_named(p, over, name, is_dir) : NONE;
         if (is_dir) {
-            if (extract_tree(p, (uint32_t)node, path, depth + 1)) return p->err;
+            if (extract_tree(p, (uint32_t)node, by, path, depth + 1)) return p->err;
             continue;
         }
+        if (by != NONE) continue;
         Out o = {p, fopen(path, "wb")};
         if (!o.f) return fail(p, NUP_WRITE, "can't write %s", path);
         int e = file_data(p, r, UINT64_MAX, to_file, &o);
@@ -269,6 +278,9 @@ int nup_extract(const char *path, const uint8_t *want, size_t want_n, const char
     if (!load(p, path)) {
         // The title wanted: its exefs/main's module ID (the NSO header's 0x40..0x60)
         int found = -1;
+        uint32_t base_romfs = NONE;  // (the base game's, under an update's)
+        for (uint32_t t = 0; t < p->nt; t++)
+            if (p->titles[0x40 * t + 24] == KIND_BASE && base_romfs == NONE) base_romfs = u32le(p->titles + 0x40 * t + 16);
         char builds[160] = "";
         for (uint32_t t = 0; t < p->nt && !p->err; t++) {
             const uint8_t *tr = p->titles + 0x40 * t;
@@ -283,19 +295,23 @@ int nup_extract(const char *path, const uint8_t *want, size_t want_n, const char
             if (l < sizeof builds - 32)
                 snprintf(builds + l, sizeof builds - l, "%s%02x%02x%02x%02x (version %u)", l ? ", " : "", h[0x40], h[0x41],
                          h[0x42], h[0x43], version);
-            if (found < 0 && !memcmp(h + 0x40, want, want_n) && romfs != NONE) found = (int)t;
+            if (found < 0 && !memcmp(h + 0x40, want, want_n) &&
+                (romfs != NONE || (tr[24] == KIND_UPDATE && base_romfs != NONE))) found = (int)t;
         }
         if (!p->err && found < 0)
             fail(p, builds[0] ? NUP_VERSION : NUP_NO_GAME, builds[0] ? "the package's game builds: %s" :
                  "the package has no game in it (no exefs/main)%s", builds);
         if (!p->err) {
             const uint8_t *tr = p->titles + 0x40 * found;
-            uint32_t exefs = u32le(tr + 12), romfs = u32le(tr + 16);
-            if (child_named(p, romfs, "mobj", true) == NONE)
+            uint32_t exefs = u32le(tr + 12), romfs = u32le(tr + 16), under = tr[24] == KIND_UPDATE ? base_romfs : NONE;
+            if (romfs == NONE) romfs = under, under = NONE;  // (an update of the exefs alone)
+            if (child_named(p, romfs, "mobj", true) == NONE && (under == NONE || child_named(p, under, "mobj", true) == NONE))
                 fail(p, NUP_NO_GAME, "the package's romfs has no mobj folder: not this game's data");
-            if (!p->err && !tree_bytes(p, exefs, 0, &p->total) && !tree_bytes(p, romfs, 0, &p->total) &&
-                !extract_tree(p, exefs, exefs_dir, 0))
-                extract_tree(p, romfs, romfs_dir, 0);
+            if (!p->err && !tree_bytes(p, exefs, NONE, 0, &p->total) && !tree_bytes(p, romfs, NONE, 0, &p->total) &&
+                (under == NONE || !tree_bytes(p, under, romfs, 0, &p->total)) &&
+                !extract_tree(p, exefs, NONE, exefs_dir, 0) &&
+                (under == NONE || !extract_tree(p, under, romfs, romfs_dir, 0)))
+                extract_tree(p, romfs, NONE, romfs_dir, 0);
         }
     }
     if (p->f) fclose(p->f);
