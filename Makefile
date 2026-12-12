@@ -2,6 +2,8 @@
 # macOS: clang, SDL3 / FFmpeg / the Vulkan loader + MoltenVK + shaderc from `make deps` (or Homebrew), Vulkan renderer.
 # Windows: MSYS2 UCRT64 shell (see docs/BUILD-windows.md), clang + Vulkan renderer (OpenGL where there's no Vulkan).
 # Linux: clang + Vulkan renderer, x86-64 or aarch64 (see docs/linux.md).
+# (plain `make`: everything, whatever rule comes first below)
+.DEFAULT_GOAL := all
 UNAME := $(shell uname -s)
 comma := ,
 ifneq ($(filter MINGW% MSYS% CYGWIN% Windows_NT,$(UNAME) $(OS)),)
