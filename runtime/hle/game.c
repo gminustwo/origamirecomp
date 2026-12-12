@@ -343,12 +343,64 @@ uint32_t rt_script_next_frame(uint64_t thread, uint32_t step_bits) {
 
 // A script reading the frame's time (the get_*_frame_count / get_*_msec_count natives, as they find the script
 // thread's clock): its function runs every frame from its next next_frame() on.
+static _Thread_local uint64_t g_time_thread;  // (the script thread that asked last here: field_step_whole)
 void rt_script_time_read(uint64_t thread) {
+    g_time_thread = thread;
     if (pace_off()) return;
     pace_lock();
     PaceThread *t = pace_thread(thread, pace_frame(), 1);
     if (t) t->time_read = 1;
     pace_unlock();
+}
+
+// Scripts that count frames in whole numbers, above 60 FPS. get_field_frame_count() (0x70005c6b70) gives the field's step
+// this frame, in 60 Hz vsyncs: 2 at 30 FPS, 1 at 60, a fraction above (0.5 at 120). Nearly all scripts keep it a float;
+// four make it whole at once - `count += int(get_field_frame_count())` - and got 0 every frame there, so that count never
+// ended or what it moves stood still: the Earth Vellumental Temple's sliding rocks (W1C3_BigTurtle_MoveRock), a wall of
+// Thwomps (W2C4_PressWall), what rains down in W6C1 (W6C1_RainFallUnit) and characters on patrol (npc_pat). A script about
+// to make the step whole gets whole steps instead, added up from frame to frame (rt_whole_steps); every other script gets
+// the step as it is. (Found with TTYD's issue #13, the same in its scripts: its runtime/hle/scriptstep.c.)
+#define FIELD_STEP 0x70005c6b70ull
+enum { BC_CALLSYS = 61, BC_CpyRtoV4 = 85, BC_fTOi = 102, BC_ADDf = 120 };  // (AngelScript's, a word's low byte)
+static GuestFn g_field_step;
+
+// The calling script's next instructions: the step into a variable (CpyRtoV4), then it or a sum with it (ADDf, two
+// words) made whole (fTOi). The context's program pointer (+0x1f0) is still at the call itself, two words.
+static bool field_step_whole(void) {
+    uint64_t ctx = g_time_thread ? LD64(g_time_thread + 0x18) : 0, pc = guest_ptr(ctx) ? LD64(ctx + 0x1f0) : 0;
+    if ((pc & 3) || pc < HEAP_BASE || pc + 24 > HEAP_BASE + HEAP_MAX) return false;
+    if ((LD32(pc) & 0xff) != BC_CALLSYS || (LD32(pc + 8) & 0xff) != BC_CpyRtoV4) return false;
+    uint32_t next = LD32(pc + 12) & 0xff;
+    return next == BC_fTOi || (next == BC_ADDf && (LD32(pc + 20) & 0xff) == BC_fTOi);
+}
+
+static void rt_field_step(Cpu *c) {
+    g_time_thread = 0;
+    g_field_step(c);
+    float step;  // (returned in s0)
+    memcpy(&step, &c->v[0], sizeof step);
+    if (step == truncf(step) || !field_step_whole()) return;  // (whole already at 30 and 60 FPS)
+    static int off = -1;  // (test) LARECOMP_NO_SCRIPT_WHOLE=1: the step as it is, to compare
+    if (off < 0) off = getenv("LARECOMP_NO_SCRIPT_WHOLE") != NULL;
+    if (off) return;
+    static uint64_t seen[16];  // (each such function's first time, logged)
+    uint64_t f = pace_script_func(g_time_thread);
+    for (unsigned i = 0; f && i < 16; i++)
+        if (seen[i] == f) break;
+        else if (!seen[i]) { seen[i] = f, pace_log(f, "counts whole steps, added up from frame to frame"); break; }
+    step = (float)rt_whole_steps(FIELD_STEP, step);
+    uint32_t bits;
+    memcpy(&bits, &step, sizeof bits);
+    c->v[0] = bits;
+}
+
+static void script_step_hooks_init(void) {
+    static bool hooked;
+    if (hooked) return;
+    g_field_step = dispatch_lookup(FIELD_STEP);
+    if (!g_field_step) return;
+    hle_override(FIELD_STEP, rt_field_step, "get_field_frame_count");
+    hooked = true;
 }
 
 // A script's pad native loading a byte or word of the repeat / trigger / release words (thread: the script thread):
@@ -606,6 +658,7 @@ bool game_temporal_upscalers(void) { return false; }
 void game_hooks_init(void) {  // (each boot, after dispatch_init)
     extern void motion_hooks_init(void);  // runtime/hle/motion.c
     motion_hooks_init();
+    script_step_hooks_init();
 }
 
 // The game's allocator reserves `want` bytes of address space for itself at startup (tools/patches.py, 62 GB): it
