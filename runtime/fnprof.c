@@ -44,7 +44,30 @@ static void bt_check(uint64_t a, uint64_t lr, uint64_t x0) {
         }
 }
 
+static uint64_t cap_fn;
+static int cap_left;
+
+// runtime/hle/memscan.c, fncap:<hex>: logs the registers of the function's next 60 entries (x1's record at +0xe18 and +0xe00)
+void fnprof_capture(uint64_t a) {
+    cap_fn = a, cap_left = 60, g_fnprof = 1;
+}
+
+static uint64_t guest_q(uint64_t a) { return a >= GUEST_LO && a + 8 <= GUEST_HI ? *(uint64_t *)(uintptr_t)a : 0; }
+
 void fnprof_hit(uint64_t a, uint64_t lr, uint64_t x0) {
+    if (a == cap_fn && cap_left > 0) {
+        cap_left--;
+        uint64_t x1 = kernel_current_cpu()->x[1], rec = guest_q(x1 + 0xe18), dat = guest_q(x1 + 0xe00);
+        LOG("[fncap] %llx x0 %llx x1 %llx rec %llx data %llx lr %llx\n", (unsigned long long)a, (unsigned long long)x0,
+            (unsigned long long)x1, (unsigned long long)rec, (unsigned long long)dat, (unsigned long long)lr);
+        if (rec >= GUEST_LO && rec + 0x48 <= GUEST_HI)
+            for (int o = 0; o < 0x48; o += 0x10) {
+                const float *f = (const float *)(uintptr_t)(rec + o);
+                const uint32_t *w = (const uint32_t *)(uintptr_t)(rec + o);
+                LOG("[fncap]   rec+%02x: %g %g %g %g (%x %x %x %x)\n", o, (double)f[0], (double)f[1], (double)f[2],
+                    (double)f[3], w[0], w[1], w[2], w[3]);
+            }
+    }
     if (bt_n) bt_check(a, lr, x0);
     KThread *t = kernel_current_thread();  // (the hang dump shows each thread's last guest function)
     if (t) t->last_fn = a, t->last_fn_lr = lr;
@@ -76,6 +99,19 @@ static int cmp(const void *x, const void *y) {
     return a < b ? 1 : a > b ? -1 : 0;
 }
 
+static int fnprof_dump(const char *out) {
+    uint64_t (*rows)[2] = malloc(sizeof(uint64_t[2]) * NSLOT);
+    int n = 0;
+    for (int i = 0; i < NSLOT; i++)
+        if (slots[i].addr) { rows[n][0] = slots[i].addr; rows[n][1] = slots[i].count; n++; }
+    qsort(rows, n, sizeof rows[0], cmp);
+    FILE *f = fopen(out, "w");
+    for (int i = 0; f && i < n; i++) fprintf(f, "%llx %llu\n", (unsigned long long)rows[i][0], (unsigned long long)rows[i][1]);
+    if (f) fclose(f);
+    free(rows);
+    return n;
+}
+
 void fnprof_frame(uint64_t frame) {
     static long from = -2, to;
     if (from == -2) {
@@ -87,18 +123,20 @@ void fnprof_frame(uint64_t frame) {
     if ((long)frame == from) { g_fnprof = 1; LOG("[fnprof] on at frame %llu\n", (unsigned long long)frame); }
     if ((long)frame != to) return;
     g_fnprof = 0;
-    uint64_t (*rows)[2] = malloc(sizeof(uint64_t[2]) * NSLOT);
-    int n = 0;
-    for (int i = 0; i < NSLOT; i++)
-        if (slots[i].addr) { rows[n][0] = slots[i].addr; rows[n][1] = slots[i].count; n++; }
-    qsort(rows, n, sizeof rows[0], cmp);
     const char *out = getenv("LARECOMP_FNPROF_OUT") ? getenv("LARECOMP_FNPROF_OUT") : "build/fnprof.txt";  // (parallel runs)
-    FILE *f = fopen(out, "w");
-    for (int i = 0; f && i < n; i++) fprintf(f, "%llx %llu\n", (unsigned long long)rows[i][0], (unsigned long long)rows[i][1]);
-    if (f) fclose(f);
-    free(rows);
-    LOG("[fnprof] %d functions, written %s (frames %ld-%ld)\n", n, out, from, to);
+    LOG("[fnprof] %d functions, written %s (frames %ld-%ld)\n", fnprof_dump(out), out, from, to);
     from = -1;
+}
+
+// runtime/hle/memscan.c, fnprof:on / fnprof:off:<file>: a counting window opened and closed while the game runs
+void fnprof_window(bool on, const char *out) {
+    if (on) {
+        for (int i = 0; i < NSLOT; i++) slots[i].addr = 0, slots[i].count = 0;
+        g_fnprof = 1;
+        return;
+    }
+    g_fnprof = 0;
+    LOG("[fnprof] %d functions, written %s\n", fnprof_dump(out), out);
 }
 
 // LARECOMP_FNPROF=0:<to>: profile from process start (threads the game starts before the first frame)

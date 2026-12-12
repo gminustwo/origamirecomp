@@ -292,6 +292,8 @@ static void *watch_thread(void *a) {
 static void watch_add_range(uint64_t lo, uint64_t hi) {
     static bool started;
     if (watch_n >= 32) return;
+    for (int k = 0; k < watch_n; k++)
+        if (watch_r[k].lo == lo && watch_r[k].hi == hi) return;  // (input.c re-arms every frame)
     int i = watch_n;
     watch_r[i].lo = lo, watch_r[i].hi = hi, watch_r[i].page = lo & ~(uint64_t)(PLAT_PAGE - 1);
     watch_n = i + 1;
@@ -309,6 +311,53 @@ void watch_arm(void) {
 }
 void watch_add(uint64_t lo, uint64_t hi) { watch_add_range(lo, hi); }
 
+// The game's own call chain for a watch report: lr, then the frame pointer chain
+static void print_guest_chain(Cpu *cpu) {
+    if (!cpu) return;
+    uint64_t off, lr = cpu->x[30], fp = cpu->x[29];
+    const char *n = loader_symbol_at(lr, &off);
+    fprintf(stderr, "[watch]    lr %llx %s+%llx\n", (unsigned long long)lr, n ? n : "?", (unsigned long long)off);
+    for (int d = 0; d < 6 && fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7); d++) {
+        uint64_t ra = *(uint64_t *)(uintptr_t)(fp + 8);
+        n = loader_symbol_at(ra, &off);
+        fprintf(stderr, "[watch]    #%d %llx %s+%llx\n", d, (unsigned long long)ra, n ? n : "?", (unsigned long long)off);
+        uint64_t next = *(uint64_t *)(uintptr_t)fp;
+        if (next <= fp) break;
+        fp = next;
+    }
+}
+
+// A hardware data breakpoint hit (platform windows.c plat_hw_watch): the writer, its caller and the value now
+void rt_hw_watch_hit(uint64_t addr, uint64_t pc) {
+    static char seen[64][64];
+    static int nseen;
+    Cpu *cpu = kernel_current_cpu();
+    uint64_t off;
+    const char *nm = host_sym(pc, &off);
+    char key[64];
+    snprintf(key, sizeof key, "%.30s+%llx %llx", nm ? nm : "?", (unsigned long long)off, (unsigned long long)(cpu ? cpu->x[30] : 0));
+    for (int k = 0; k < nseen; k++)
+        if (!strcmp(seen[k], key)) return;
+    if (nseen == 64) return;
+    snprintf(seen[nseen++], sizeof seen[0], "%s", key);
+    extern uint64_t renderer_present_count(void);
+    fprintf(stderr, "[hwwatch] %llx written by %s+%#llx (host pc %llx), frame %llu, now %.4f\n", (unsigned long long)addr,
+            nm ? nm : "?", (unsigned long long)off, (unsigned long long)pc, (unsigned long long)renderer_present_count(),
+            (double)*(volatile float *)(uintptr_t)addr);
+    if (cpu) {  // x0..x3 and x19..x22 as the game has them, and a record of floats where one points into guest memory
+        fprintf(stderr, "[hwwatch]    x0-3 %llx %llx %llx %llx, x19-22 %llx %llx %llx %llx\n", cpu->x[0], cpu->x[1], cpu->x[2],
+                cpu->x[3], cpu->x[19], cpu->x[20], cpu->x[21], cpu->x[22]);
+        for (int r = 0; r < 23; r++) {
+            uint64_t p = cpu->x[r];
+            if (p >= GUEST_LO && p + 16 <= GUEST_HI && !(p & 3) && (r < 4 || r >= 19))
+                fprintf(stderr, "[hwwatch]    [x%d] %.3f %.3f %.3f %.3f\n", r, (double)((volatile float *)(uintptr_t)p)[0],
+                        (double)((volatile float *)(uintptr_t)p)[1], (double)((volatile float *)(uintptr_t)p)[2],
+                        (double)((volatile float *)(uintptr_t)p)[3]);
+        }
+    }
+    print_guest_chain(cpu);
+}
+
 bool rt_fault_watch(uint64_t fa, uint64_t pc) {
     bool ours = false;
     for (int i = 0; i < watch_n; i++) {
@@ -319,8 +368,11 @@ bool rt_fault_watch(uint64_t fa, uint64_t pc) {
         static int nseen;
         const char *nm = host_sym(pc, NULL);
         if (!nm) nm = "?";
-        char key[56];  // (each range, function and offset once)
-        snprintf(key, sizeof key, "%d %.36s+%llx", i, nm, (unsigned long long)(fa - watch_r[i].lo));
+        Cpu *cpu = kernel_current_cpu();
+        uint64_t lr = cpu ? cpu->x[30] : 0;
+        char key[64];  // (each range, function, offset and guest caller once)
+        snprintf(key, sizeof key, "%d %.30s+%llx %llx", i, nm, (unsigned long long)(fa - watch_r[i].lo),
+                 (unsigned long long)lr);
         bool found = false;
         for (int k = 0; k < nseen; k++) found |= !strcmp(seen[k], key);
         if (!found && nseen < 256) {
@@ -329,6 +381,7 @@ bool rt_fault_watch(uint64_t fa, uint64_t pc) {
             fprintf(stderr, "[watch] %d (%llx) +%#llx by %s, frame %llu, now %08x\n", i,
                     (unsigned long long)watch_r[i].lo, (unsigned long long)(fa - watch_r[i].lo), nm,
                     (unsigned long long)renderer_present_count(), *(volatile uint32_t *)(uintptr_t)watch_r[i].lo);
+            print_guest_chain(cpu);
         }
     }
     if (!ours) return false;
