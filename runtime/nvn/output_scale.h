@@ -12,7 +12,7 @@ typedef struct {
 // 1600 x 900; 0: 1920 x 1080); now: seconds; gpu_ms: GPU time of the last frame (< 0: unknown)
 void output_scale(double dw, double dh, double bw, double bh, bool reshape_allowed, double now, double gpu_ms, OutScale *o);
 double output_scale_dynamic_factor(void);
-// The game's 3D's size at the current scale (the Video tab's "Rendering at ..."; game_scene_scale of the image's)
+// The game's picture's size at the current scale (the Video tab's "renders at ...")
 void output_scale_render_size(double *w, double *h);
 // The window's shape over the game's (1: not reshaped - 16:9 kept): the game's projection is widened by it
 double output_scale_shape(void);

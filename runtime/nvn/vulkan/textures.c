@@ -206,6 +206,28 @@ static bool tex_scalable(const NvnTexture *t) {
     return a > 1.74f && a < 1.81f;
 }
 
+// Docked at the Switch's own game resolution, the game draws its 3D at 1600x900 (a light mode's 1536x864) and stretches it
+// 1.2 (1.25) times into its 1920x1080 picture. Scaled like the picture, the 3D got five sixths of the lines asked for -
+// at Match display on a 1440-line screen 1200, stretched to 1440: jagged outlines (issue #8). Its targets are drawn at
+// the picture's lines instead, so that stretch has nothing left to enlarge (exec.c copy_instead_of_stretch). Handheld mode
+// (1152x648 in 1280x720) stays as it was: the Steam Deck's light mode keeps its cost. From bombasticbarry's pull request
+// #9. (test) LARECOMP_3D_900P=1: as before.
+static float scene_stretch(const NvnTexture *t) {
+    static int off = -1;
+    if (off < 0) off = getenv("LARECOMP_3D_900P") != NULL;
+    if (off) return 1;
+    if ((t->width == 1600 && t->height == 900) || (t->width == 1536 && t->height == 864)) return 1920.0f / (float)t->width;
+    // (its half-size steps too, so they stay half of it)
+    if ((t->width == 800 && t->height == 450) || (t->width == 768 && t->height == 432)) return 960.0f / (float)t->width;
+    return 1;
+}
+
+// A scalable texture's size over the game's
+static void target_scale(const NvnTexture *t, float *sx, float *sy) {
+    float k = scene_stretch(t);
+    *sx = g_rs_x * k, *sy = g_rs_y * k;
+}
+
 bool renderer_texture_first_write(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     uint64_t total_frames = renderer_present_count();
@@ -379,8 +401,8 @@ static bool astc_as_bc7(void) {
 
 static void create_image(NvnTexture *t, TexBackend *b, bool render) {
     VkFmt mf = fmt_of(t->format);
-    b->sx = b->scalable ? g_rs_x : 1;
-    b->sy = b->scalable ? g_rs_y : 1;
+    b->sx = b->sy = 1;
+    if (b->scalable) target_scale(t, &b->sx, &b->sy);
     uint32_t tw = t->width ? t->width : 1, th = t->height ? t->height : 1;
     if (b->scalable) {
         tw = (uint32_t)lroundf(tw * b->sx); th = (uint32_t)lroundf(th * b->sy);
@@ -625,11 +647,45 @@ static void share_unlink(TexBackend *b) {
     b->shared = false;
 }
 
+static bool target_stale(const NvnTexture *t, const TexBackend *b) {
+    if (!b->scalable || !b->image) return false;
+    float sx, sy;
+    target_scale(t, &sx, &sy);
+    return b->sx != sx || b->sy != sy || b->hdr != hdr_target(t, b);
+}
+
+// Between frames, after the output resolution (or HDR) changed: every target's old image is freed before any new one is
+// made. One by one as they were next used, old and new were alive together, and on a nearly full graphics card the new
+// ones went to system memory for good (4K -> 1440p: 10 fps afterwards). Not for Dynamic resolution's small steps, which
+// would wait for the GPU each time. From bombasticbarry's pull request #9.
+void vk_textures_rescale(void) {
+    if (g_settings.res_mode == RES_DYNAMIC) return;
+    int stale = 0;
+    for (int i = 0; i < g_nlive; i++)
+        if (g_live[i]->backend && target_stale(g_live[i], g_live[i]->backend)) stale++;
+    if (!stale) return;
+    uint64_t t0 = SDL_GetTicksNS();
+    renderer_flush();  // (no work in flight uses the old images from here on)
+    for (int i = 0; i < g_nlive; i++) {
+        TexBackend *b = g_live[i]->backend;
+        if (!b || !target_stale(g_live[i], b)) continue;
+        views_forget(b);
+        if (b->mem_bytes) atomic_fetch_sub(&vk_tex_bytes[b->mem_kind], b->mem_bytes), b->mem_bytes = 0;
+        vmaDestroyImage(g_vk.vma, b->image, b->mem);
+        b->image = VK_NULL_HANDLE, b->mem = VK_NULL_HANDLE;
+    }
+    for (int i = 0; i < g_nlive; i++) {
+        TexBackend *b = g_live[i]->backend;
+        if (b && b->scalable && !b->image) create_image(g_live[i], b, true);
+    }
+    LOG("[vk] new render size: %d render targets remade in %llu ms\n", stale, (unsigned long long)((SDL_GetTicksNS() - t0) / 1000000));
+}
+
 static TexBackend *tex_backend_for(NvnTexture *t, bool gpu_write) {
     TexBackend *b = t->backend;
     if (b) {
-        // output resolution changed, or HDR output turned on or off: reallocate
-        if (b->scalable && (b->sx != g_rs_x || b->sy != g_rs_y || b->hdr != hdr_target(t, b))) {
+        // output resolution changed, or HDR output turned on or off: reallocate (vk_textures_rescale mostly did already)
+        if (target_stale(t, b)) {
             if (b->hdr != hdr_target(t, b))
                 LOG("[hdr] frame %llu: %p %ux%u f%#x made %s\n", (unsigned long long)renderer_present_count(), (void *)t,
                     t->width, t->height, t->format, b->hdr ? "RGBA8 again" : "RGBA16F");
@@ -1116,7 +1172,10 @@ static bool upload_astc_gpu(NvnTexture *t, TexBackend *b, const uint8_t *base, u
     if (scratch == -2) scratch = getenv("LARECOMP_ASTC_SCRATCH") ? atoi(getenv("LARECOMP_ASTC_SCRATCH")) : -1;
     VkCommandBuffer cb = vk_upload_cmd();
     VkSpan s = {0}, w = {0};  // s: the blocks as the CPU writes them, w: where the decoder works (blocks, then texels)
-    if (scratch > 0 || (scratch < 0 && vk_transient_sysmem())) {
+    // (a texture needing more than one of the ring's chunks: the GPU scratch too - a span made on its own goes to system
+    // memory when it doesn't fit in the graphics card's window the CPU can write; from pull request #9)
+    bool big = in_sz + out_sz + bc_sz > (64ull << 20);
+    if (scratch > 0 || (scratch < 0 && (big || vk_transient_sysmem()))) {
         w = vk_gpu_scratch(in_sz + out_sz + bc_sz, vk_astc_gpu_align());
         if (w.buf) {
             s = vk_transient(in_sz, 16);

@@ -596,13 +596,6 @@ uint64_t game_player(void) { return 0; }
 // (not in handheld mode: the UI widening's rules are the docked 1080p picture's)
 bool widescreen_allowed(void) { return g_settings.aspect == ASPECT_UNLOCKED && !am_handheld(); }
 
-// The game's 3D over its picture, in lines (runtime/nvn/output_scale.c). Docked it draws the 3D at 1600 x 900 (its
-// G-buffer, the tiled lighting's 100 x 57 tiles) and the picture - menus, text - at 1920 x 1080, scaling the 3D up 1.2x
-// into it. The Video tab's resolutions go by the 3D's lines: Match display draws it at the screen's own resolution,
-// not five sixths of it and stretched (issue #8: a 1440-line screen got 1200), and 900p is the Switch's own.
-// Handheld (1152 x 648 in 1280 x 720): 1, the picture's lines as before - the Steam Deck's light mode keeps its cost.
-double game_scene_scale(void) { return am_handheld() ? 1.0 : 900.0 / 1080.0; }
-
 // NVIDIA DLSS and AMD FSR 3 / 4 (exec.c tu_kind, the Video tab): not in this game yet. They take the scene's depth at
 // the presented image's size, as Metroid Prime Remastered's (where they came from) draws its 3D; this game draws its
 // 3D at 1600 x 900 and scales it into a 1920 x 1080 picture under its menus and text, and no depth of the picture's

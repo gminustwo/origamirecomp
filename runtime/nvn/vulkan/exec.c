@@ -5603,6 +5603,25 @@ static CsProg *compute_program(NvnProgram *np) {
 enum { WAIT_DRAW, WAIT_COMPUTE };  // (wait_built's budgets)
 static bool wait_built(_Atomic int *state, void *job, int kind);
 
+// A compute program storing into an image drawn at the output scale (the lighting, 16x16 tiles of the game's pixels)
+// runs once per game pixel, and each result filled that pixel's whole block: lit edges in steps as big as the Switch's
+// pixels, whatever the resolution. It runs this many times a side instead, each run taking its share of every block
+// (rscale[0]: translate.c rsc_run, emit_sust). At most 2 (4 runs in all): 3 would light everything 9 times. 1 at the
+// Switch's own size and below, and on integrated graphics (the Steam Deck: the lighting is its costliest pass). From
+// bombasticbarry's pull request #9. (test) LARECOMP_LIGHT_900P=1: 1.
+static uint32_t compute_runs_per_side(const ShaderInfo *si) {
+    static int one = -1;
+    if (one < 0) one = getenv("LARECOMP_LIGHT_900P") != NULL || g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    if (one || !g_settings.fine_lighting || !si->uses_rscale) return 1;
+    float scale = 1;
+    for (int i = 0; i < si->nimg; i++) {
+        if (si->img[i].type != TEXTYPE_2D && si->img[i].type != TEXTYPE_2D_ARRAY) continue;
+        float sc[2];
+        if (image_view(5, &si->img[i], sc)) scale = fmaxf(scale, fmaxf(sc[0], sc[1]));
+    }
+    return scale > 1.05f ? 2 : 1;
+}
+
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (!st.program || !gx || !gy || !gz) return;  // (the images it stores to: their snapshots stale in image_view)
     CsProg *cp = compute_program(st.program);
@@ -5665,14 +5684,20 @@ static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
         LOG("\n");
     }
     if (cp->si->uses_gmem_map) gfast_prepare(cb), gp_mark(cb, "  (the dispatch itself: the row above is its storage buffers' copy)");
-    VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, gx, gy, gz, NULL);
+    uint32_t runs = compute_runs_per_side(cp->si);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
-    crash_at.kind = crash_at.busy = 2;
+    crash_at.kind = 2;
     crash_at.cs = st.program->stages[5].code_addr, crash_at.gx = gx, crash_at.gy = gy, crash_at.gz = gz;
     crash_at.gmem = cp->si->uses_gmem_map;
-    vkCmdDispatch(cb, gx, gy, gz);
-    crash_at.busy = 0;
+    for (uint32_t run = 0; run < runs * runs; run++) {
+        float row0[4] = {(float)(run % runs), (float)(run / runs), (float)runs, 0};
+        if (run) vk_full_barrier(cb);
+        VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, row0, gx, gy, gz, NULL);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
+        crash_at.busy = 2;
+        vkCmdDispatch(cb, gx, gy, gz);
+        crash_at.busy = 0;
+    }
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
     if (cp->si->uses_gmem_store) vc_mark_sbufs(5);
     stat_dispatches++;
@@ -6445,6 +6470,29 @@ static uint32_t vertex_limit(const PipeKey *k, uint32_t mode, uint32_t first, ui
 }
 
 static void draw_(CmdRec *r, bool indexed);
+typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
+static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
+
+// The game's stretch of its 1600x900 3D into its 1920x1080 picture sharpens too. With the 3D drawn at the picture's
+// lines (textures.c scene_stretch) there is nothing to stretch, and the sharpening broke outlines up into steps: the 3D
+// is copied instead. true: done, no draw needed. (In handheld mode the two sizes differ and the game's draw stays.) From
+// bombasticbarry's pull request #9. (test) LARECOMP_GAME_SHARPEN=1: the game's draw.
+static bool copy_instead_of_stretch(const Prog *pr, uint64_t fs_hash) {
+    if (fs_hash != 0x1f9afdd4f403bfebull || pr->fi->ntex != 1 || st.rt.ncolor != 1) return false;
+    static int keep = -1;
+    if (keep < 0) keep = getenv("LARECOMP_GAME_SHARPEN") != NULL;
+    if (keep) return false;
+    NvnTexture *from = shader_texture_object(1, &pr->fi->tex[0]), *to = st.rt.color[0];
+    if (!from || !to || from == to) return false;
+    float fsx, fsy, tsx, tsy;
+    renderer_texture_scale(from, &fsx, &fsy);
+    renderer_texture_scale(to, &tsx, &tsy);
+    if (lroundf(from->width * fsx) != lroundf(to->width * tsx) || lroundf(from->height * fsy) != lroundf(to->height * tsy)) return false;
+    TexRefRec src = {.tex = (uintptr_t)from}, dst = {.tex = (uintptr_t)to};
+    copy_texture(&src, &dst, 0);
+    return true;
+}
+
 static void draw(CmdRec *r, bool indexed) {
     PROF_T0();
     draw_(r, indexed);
@@ -6526,6 +6574,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (g_debug_frame && getenv("LARECOMP_LOG_FSHASH")) LOG("[fshash] fs=%llx hash %016llx\n", (unsigned long long)fs, (unsigned long long)last_hash);
         g_cur_fs_hash = last_hash, g_cur_fs_addr = fs;
     }
+    if (copy_instead_of_stretch(pr, g_cur_fs_hash)) return;
     if (g_debug_frame) debug_draw(pr, r, indexed);
     else {  // (debug) LARECOMP_LOG_RT=<w>x<h>: every draw into a target that size, every frame (the water simulation's)
         static int lw = -1, lh;
@@ -7435,7 +7484,6 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
 }
 
 // ================================================================== texture copies
-typedef struct { uint64_t tex; NvnTextureView view; uint8_t has_view; int32_t region[6]; } TexRefRec;
 
 static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatInfo **fi, int32_t rg[6], int *level,
                              uint64_t *row, uint64_t *img) {
