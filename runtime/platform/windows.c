@@ -1,5 +1,6 @@
 // Windows host layer (runtime/platform.h).
 #include <windows.h>
+#include <tlhelp32.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -33,9 +34,56 @@ static bool lazy_commit(uint64_t a) {
 }
 
 static bool g_report_crashes;
+static uint64_t g_hw_addr;
+
+static DWORD WINAPI hw_watch_threads(LPVOID arg) {
+    uint64_t addr = (uint64_t)(uintptr_t)arg;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    THREADENTRY32 te = {.dwSize = sizeof te};
+    DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    DWORD set = 0;
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+        HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE, te.th32ThreadID);
+        if (!t) continue;
+        if (SuspendThread(t) != (DWORD)-1) {
+            CONTEXT cx = {.ContextFlags = CONTEXT_DEBUG_REGISTERS};
+            if (GetThreadContext(t, &cx)) {
+                cx.Dr0 = addr;
+                cx.Dr7 = 1 | (1 << 16) | (3 << 18);  // enabled, write, 4 bytes
+                cx.Dr6 = 0;
+                set += SetThreadContext(t, &cx) ? 1 : 0;
+            }
+            ResumeThread(t);
+        }
+        CloseHandle(t);
+    }
+    CloseHandle(snap);
+    return set;
+}
+
+// (debug) A CPU data breakpoint on the 4 bytes at addr in every thread, the caller's too (a helper thread sets them):
+// the write is reported, no page faults
+bool plat_hw_watch(uint64_t addr) {
+    g_hw_addr = addr;
+    HANDLE h = CreateThread(NULL, 0, hw_watch_threads, (LPVOID)(uintptr_t)addr, 0, NULL);
+    if (!h) return false;
+    WaitForSingleObject(h, 5000);
+    DWORD set = 0;
+    GetExitCodeThread(h, &set);
+    CloseHandle(h);
+    return set > 0;
+}
 
 static LONG CALLBACK vectored_handler(EXCEPTION_POINTERS *ep) {
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    if (er->ExceptionCode == EXCEPTION_SINGLE_STEP && (ep->ContextRecord->Dr6 & 0xF) && g_hw_addr) {
+        extern void rt_hw_watch_hit(uint64_t addr, uint64_t pc);
+        rt_hw_watch_hit(g_hw_addr, ep->ContextRecord->Rip);
+        ep->ContextRecord->Dr6 = 0;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
     uint64_t fa = er->ExceptionInformation[1];
     if (lazy_commit(fa)) return EXCEPTION_CONTINUE_EXECUTION;

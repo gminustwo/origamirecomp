@@ -1,6 +1,7 @@
 // (test) Searches of the game's memory, to find where it keeps something - Mario's HP and coins for the Cheats tab, a
 // frame counter - before its code is known: LARECOMP_MEMSCAN="<frame>:<kind>:<arg>,..." runs each search when that
-// many frames have been presented (game.c game_pace_present calls memscan_frame) and logs [scan] lines.
+// many frames have been presented (game.c game_pace_present calls memscan_frame) and logs [scan] lines. Commands can
+// also be written to ./scan-now.txt while the game runs, the frame being how many frames from then (0: at once).
 //   u32:<n> / u16:<n> (decimal)   every aligned 32 / 16-bit word holding n, with the 64 bytes around the first hits
 //   ptr:<hex address>             the 64-bit words in main's data and bss pointing within 0x8000 below .. 0x100 above it
 //                                 (a global the game reaches it through)
@@ -11,6 +12,7 @@
 //   pwatch:<global>+<off>/<len>   the functions touching those bytes from then on ([watch] lines)
 //   cnt:snap / find / keep / reset  frame-counted timers: words growing a fixed amount a frame, then which reset
 //   mv:snap / find / same / still  positions: floats moving steadily while walking, then staying
+//   trace:<hex>[/<hex>...]        logs the floats there (up to 8) every frame from then on ([trace] lines)
 //   pokef:<hex address>=<float>   writes a float there
 //   mvset:<x>/<y>/<z>/<y now>     the positions mv found (whose y is y now) set to x, y, z: a teleport
 //   nar:<n> / nar8:<n>            narrowing: the first time every aligned 32-bit word (byte) of the heap holding n,
@@ -88,6 +90,7 @@ static void scan_near(const char *arg) {
                 for (int k = 1; k < nv; k++)
                     if (*(const uint32_t *)(uintptr_t)q == v[k]) got[k] = true;
             if (!got[1] || !got[2]) continue;
+            if (p >= 0x723f000000ull && p < 0x7240000000ull) continue; // the main thread's stack: copies in flight
             if (hits++ < 12) {
                 LOG("[scan] near: %u at %llx with the others\n", v[0], (unsigned long long)p);
                 dump(((p > 0x100 ? p - 0x100 : p) & ~0x1full), 0x220);
@@ -317,11 +320,22 @@ static void narrow(int bytes, uint32_t v) {
     }
 }
 
-void memscan_frame(uint64_t frame) {
-    static const char *spec;
-    static int init;
-    if (!init) init = 1, spec = getenv("LARECOMP_MEMSCAN");
-    if (!spec) return;
+static uint64_t trace_at[8], trace_off[8];  // (an address, or a pointer's address and an offset into what it points to)
+static bool trace_via_pointer[8];
+static int ntrace;
+
+static float trace_value(int i) {
+    uint64_t a = trace_at[i];
+    if (trace_via_pointer[i]) {
+        a = *(const volatile uint64_t *)(uintptr_t)a;
+        if (a < GUEST_LO || a + trace_off[i] + 4 > GUEST_HI) return 0.0f;
+        a += trace_off[i];
+    }
+    return *(const volatile float *)(uintptr_t)a;
+}
+
+// The searches in spec that are for this frame
+static void run_spec(const char *spec, uint64_t frame) {
     char buf[1024];
     snprintf(buf, sizeof buf, "%s", spec);
     char *save = NULL;
@@ -389,6 +403,35 @@ void memscan_frame(uint64_t frame) {
             watch_arm();
             LOG("[scan] watching %llx .. %llx\n", a, a + len);
         }
+        else if (!strcmp(kind, "trace")) {  // trace:<hex>[/<hex>...] floats; *<hex>+<hex>: the float at an offset in what a pointer there points to
+            ntrace = 0;
+            for (char *s = arg; *s && ntrace < 8;) {
+                bool via = *s == '*';
+                s += via;
+                uint64_t a = strtoull(s, &s, 16), off = 0, end;
+                if (via && *s == '+') off = strtoull(s + 1, &s, 16);
+                if (*s == '/') s++;
+                if (!readable(a, &end)) continue;  // (checked once: a check each frame cost 50 ms)
+                trace_at[ntrace] = a, trace_off[ntrace] = off, trace_via_pointer[ntrace++] = via;
+            }
+            LOG("[scan] tracing %d addresses\n", ntrace);
+        }
+        else if (!strcmp(kind, "hwwatch")) {  // hwwatch:<hex address>: a CPU breakpoint on writes to those 4 bytes ([hwwatch] lines)
+            extern bool plat_hw_watch(uint64_t addr);
+            uint64_t a = strtoull(arg, NULL, 16);
+            LOG("[scan] hardware watch on %llx: %s\n", (unsigned long long)a, plat_hw_watch(a) ? "set" : "failed");
+        }
+        else if (!strcmp(kind, "fncap")) {  // fncap:<hex function>: the registers of its next 60 entries
+            extern void fnprof_capture(uint64_t a);
+            fnprof_capture(strtoull(arg, NULL, 16));
+            LOG("[scan] capturing %s\n", arg);
+        }
+        else if (!strcmp(kind, "fnprof")) {  // fnprof:on, fnprof:off=<name>: the functions entered between, in build/fnprof-<name>.txt
+            extern void fnprof_window(bool on, const char *out);
+            char out[80];
+            snprintf(out, sizeof out, "build/fnprof-%s.txt", strchr(arg, '=') ? strchr(arg, '=') + 1 : "window");
+            fnprof_window(!strncmp(arg, "on", 2), out);
+        }
         else if (!strcmp(kind, "pokef")) {  // pokef:<hex address>=<float>: a float written there
             unsigned long long a = 0;
             float v = 0;
@@ -429,6 +472,62 @@ void memscan_frame(uint64_t frame) {
                 watch_arm();
             }
         }
+    }
+}
+
+// Commands from ./scan-now.txt, each waiting for its frame: <frames from now>:<kind>:<arg>
+static struct { uint64_t due; char cmd[80]; } pending[32];
+static int npending;
+
+static void read_command_file(uint64_t frame) {
+    FILE *f = fopen("scan-now.txt", "rb");
+    if (!f) return;
+    char cmds[1024];
+    size_t n = fread(cmds, 1, sizeof cmds - 1, f);
+    fclose(f);
+    remove("scan-now.txt");
+    cmds[n] = 0;
+    LOG("[scan] frame %llu: %s\n", (unsigned long long)frame, cmds);
+    char *save = NULL;
+    for (char *tok = strtok_r(cmds, ",\r\n", &save); tok; tok = strtok_r(NULL, ",\r\n", &save)) {
+        unsigned long long delay;
+        char rest[72];
+        if (npending == 32 || sscanf(tok, "%llu:%71s", &delay, rest) != 2) continue;
+        pending[npending].due = frame + delay;
+        snprintf(pending[npending++].cmd, sizeof pending[0].cmd, "%s", rest);
+    }
+}
+
+// LARECOMP_MEMSCAN set to anything: also each frame, the commands in ./scan-now.txt (the file is deleted once read)
+void memscan_frame(uint64_t frame) {
+    static const char *spec;
+    static int init;
+    if (!init) init = 1, spec = getenv("LARECOMP_MEMSCAN");
+    if (!spec) return;
+    if (ntrace) {  // (one line per change: a line every frame slowed the game to 14 fps)
+        static float last[8];
+        float now[8];
+        bool changed = false;
+        for (int i = 0; i < ntrace; i++) {
+            now[i] = trace_value(i);
+            changed |= now[i] != last[i];
+        }
+        if (changed) {
+            char line[200];
+            int l = snprintf(line, sizeof line, "[trace] frame %llu:", (unsigned long long)frame);
+            for (int i = 0; i < ntrace; i++) l += snprintf(line + l, sizeof line - l, " %.4f", (double)now[i]);
+            LOG("%s\n", line);
+            memcpy(last, now, sizeof last);
+        }
+    }
+    run_spec(spec, frame);
+    read_command_file(frame);
+    for (int i = 0; i < npending;) {
+        if (pending[i].due > frame) { i++; continue; }
+        char tok[100];
+        snprintf(tok, sizeof tok, "%llu:%s", (unsigned long long)frame, pending[i].cmd);
+        pending[i] = pending[--npending];
+        run_spec(tok, frame);
     }
 }
 #else
