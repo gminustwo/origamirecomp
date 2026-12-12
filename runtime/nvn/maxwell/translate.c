@@ -2964,10 +2964,13 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[%d]; };\n", set,
            key && (key->x_mode & 1) ? 66 : 65);  // ([65]: mirror mode's render target width)
         info->uses_rscale = true;
-        if (stage == STAGE_COMPUTE)  // rscale[0]: the run's x and y, the runs a side (exec.c dispatch_compute)
-            sp(&s, "uvec2 rsc_run(uvec2 c, vec4 s) { if (rscale[0].z <= 1.0f || (s.x == 1.0f && s.y == 1.0f)) return rsc(c, s);\n"
+        // rscale[0]: the run's x and y, the runs a side (exec.c dispatch_compute). Drawn smaller than the game's size,
+        // the texel read is the one this pixel's result goes to (SUST): read by its middle, the lighting put a pixel's
+        // light on its neighbor, and slanted lines came out in steps (below 900 lines; from TTYDRecomp)
+        if (stage == STAGE_COMPUTE)
+            sp(&s, "uvec2 rsc_run(uvec2 c, vec4 s) { if ((rscale[0].z <= 1.0f && s.x >= 1.0f) || (s.x == 1.0f && s.y == 1.0f)) return rsc(c, s);\n"
                    "    uvec2 a = uvec2(floor(vec2(c) * s.xy)), b = max(uvec2(floor(vec2(c + 1u) * s.xy)), a + 1u);\n"
-                   "    return min(a + (b - a) * uvec2(rscale[0].xy) / uint(rscale[0].z), b - 1u); }\n");
+                   "    return min(a + (b - a) * uvec2(rscale[0].xy) / max(uint(rscale[0].z), 1u), b - 1u); }\n");
     }
     for (int i = 0; i < info->nimg; i++) {
         static const char *const names[] = {[TEXTYPE_1D] = "image1D", [TEXTYPE_1D_ARRAY] = "image1DArray", [TEXTYPE_2D] = "image2D",
