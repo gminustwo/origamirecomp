@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <vector>
 
 #include "imgui.h"
 #include "imgui_internal.h"  // (SetKeyOwner, NavCursorVisible)
@@ -24,6 +25,35 @@ static int g_indent;
 static bool g_focus_req, g_take_first;  // (opt_focus_first: requested / this page's first row takes it)
 void opt_focus_first(bool on) { g_focus_req = on; }
 static bool g_held;  // the last row's left / right has been held a while (steppers go faster)
+static float g_value_width, g_value_widest;  // between the arrows: the page's widest value, last frame's and this one's
+
+// ◀ value ▶ rows, drawn at the end of the page: the width between the arrows is then known even on its first frame
+struct ArrowRow {
+    float right, y;
+    std::string value;
+    ImU32 arrow_color, value_color;
+};
+static std::vector<ArrowRow> g_arrow_rows;
+
+struct Arrows { float left, right, width, gap; };  // the two arrows' x, and their size and distance from the value
+static Arrows place_arrows(float row_right, float value_width) {
+    float fs = ImGui::GetFontSize(), width = fs * 0.42f, gap = fs * 0.55f, right = row_right - width;
+    return {right - gap - value_width - gap - width, right, width, gap};
+}
+
+static void draw_arrow_rows(void) {  // drawn as triangles: the fonts have no arrow glyphs
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    for (const ArrowRow &row : g_arrow_rows) {
+        Arrows a = place_arrows(row.right, g_value_widest);
+        float cy = row.y + ImGui::GetFontSize() * 0.52f, w = a.width, half = a.width * 0.75f;
+        dl->AddTriangleFilled(ImVec2(a.left, cy), ImVec2(a.left + w, cy - half), ImVec2(a.left + w, cy + half), row.arrow_color);
+        dl->AddTriangleFilled(ImVec2(a.right + w, cy), ImVec2(a.right, cy - half), ImVec2(a.right, cy + half), row.arrow_color);
+        float center = (a.left + w + a.right) * 0.5f;
+        dl->AddText(ImVec2(center - ImGui::CalcTextSize(row.value.c_str()).x * 0.5f, row.y), row.value_color, row.value.c_str());
+    }
+    g_arrow_rows.clear();
+}
+
 void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step; }
 
 void opt_begin(const char *id, float scale) {
@@ -34,7 +64,8 @@ void opt_begin(const char *id, float scale) {
     g_indent = 0;
     g_desc_hover.clear(), g_desc_focus.clear();
     static std::string page;  // another page: its own first row's description, not the last page's
-    if (page != id) page = id, g_desc_shown.clear();
+    if (page != id) page = id, g_desc_shown.clear(), g_value_widest = 0;
+    g_value_width = g_value_widest, g_value_widest = 0;
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
     ImGui::BeginChild("##rows", ImVec2(avail.x * 0.48f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
@@ -57,8 +88,9 @@ void opt_section(const char *title) {
 // One row: draws it, handles A / click and left / right while selected. Returns 2 (A / click), -1 / +1 (left / right) or 0.
 // arrows: ◀ value ▶ (a choice of several, or a stepper): left / right step it, and the arrows click too
 // check: a check box on the right (0 unticked, 1 ticked; -1 none), the value (if any) before it
+// widest_value: the widest text a choice can show, if known
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper = true,
-               bool arrows = false, int check = -1) {
+               bool arrows = false, int check = -1, float widest_value = 0) {
     ImGui::PushID(label);
     if (g_indent) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + g_indent * 28 * g_scale);  // (an option of the row above)
     ImVec2 p = ImGui::GetCursorScreenPos();
@@ -117,23 +149,21 @@ static int row(const char *label, const std::string &value, bool changed, const 
         theme::check_box(dl, ImVec2(right - s * 0.5f, p.y + h * 0.5f), s, check > 0, lit, off, g_scale);
         right -= s + fs * 0.5f;
     }
-    if (arrows && !value.empty()) {  // ◀ value ▶, drawn (the fonts have no arrow glyphs); a click on one steps
-        float aw = fs * 0.42f, gap = fs * 0.55f, cy = ty + fs * 0.52f;
-        float rx = right - aw, lx = rx - gap - ImGui::CalcTextSize(value.c_str()).x - gap - aw;
-        ImU32 ac = off ? IM_COL32(135, 110, 90, 255) : lit ? theme::u32(theme::mp_bright) : theme::u32(theme::mp_line);
-        dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.75f), ImVec2(lx + aw, cy + aw * 0.75f), ac);
-        dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.75f), ImVec2(rx, cy + aw * 0.75f), ac);
-        if (clicked && !off) {
-            float mx = ImGui::GetIO().MousePos.x, hit = gap;
-            if (mx >= lx - hit && mx <= lx + aw + hit) step = -1;
-            else if (mx >= rx - hit && mx <= rx + aw + hit) step = 1;
+    ImU32 value_col = off ? IM_COL32(135, 110, 90, 255) : changed ? IM_COL32(255, 255, 255, 255)
+                                                                  : IM_COL32(236, 214, 184, 255);
+    if (arrows && !value.empty()) {  // ◀ value ▶; a click on an arrow steps
+        float own = fmaxf(widest_value, ImGui::CalcTextSize(value.c_str()).x);
+        g_value_widest = fmaxf(g_value_widest, own);
+        if (clicked && !off) {  // (where the last frame drew them)
+            Arrows a = place_arrows(right, fmaxf(g_value_width, own));
+            float mx = ImGui::GetIO().MousePos.x;
+            if (mx >= a.left - a.gap && mx <= a.left + a.width + a.gap) step = -1;
+            else if (mx >= a.right - a.gap && mx <= a.right + a.width + a.gap) step = 1;
         }
-        right = rx - gap;
-    }
-    if (!value.empty()) {
-        float vw = ImGui::CalcTextSize(value.c_str()).x, vx = right - vw;
-        dl->AddText(ImVec2(vx, ty), off ? IM_COL32(135, 110, 90, 255) : changed ? IM_COL32(255, 255, 255, 255)
-                                                                                : IM_COL32(236, 214, 184, 255), value.c_str());
+        ImU32 arrow_col = off ? IM_COL32(135, 110, 90, 255) : lit ? theme::u32(theme::mp_bright) : theme::u32(theme::mp_line);
+        g_arrow_rows.push_back({right, ty, value, arrow_col, value_col});
+    } else if (!value.empty()) {
+        dl->AddText(ImVec2(right - ImGui::CalcTextSize(value.c_str()).x, ty), value_col, value.c_str());
     }
     ImGui::PopID();
     return step;
@@ -151,7 +181,9 @@ bool opt_check(const char *label, bool on, const char *value, const char *desc, 
 
 bool opt_choice(const char *label, int *v, const char *const *names, int n, int def, const char *desc, bool wrap) {
     int cur = *v >= 0 && *v < n ? *v : 0;
-    int step = row(label, names[cur], cur != def, desc, true, true);
+    float widest = 0;
+    for (int i = 0; i < n; i++) widest = fmaxf(widest, ImGui::CalcTextSize(names[i]).x);
+    int step = row(label, names[cur], cur != def, desc, true, true, -1, widest);
     if (!step) return false;
     int nv = cur + (step == 2 ? 1 : step);
     nv = wrap ? (nv + n) % n : nv < 0 ? 0 : nv >= n ? n - 1 : nv;
@@ -237,6 +269,7 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
 }
 
 void opt_end(void) {
+    draw_arrow_rows();
     ImGui::PopStyleVar();
     if (const char *t = getenv("LARECOMP_OPT_SCROLL")) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(t));  // (test)
     ImGui::EndChild();

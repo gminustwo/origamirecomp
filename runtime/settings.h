@@ -20,7 +20,7 @@ enum { RES_MATCH = 0, /* 1..8: LAS's 1x..8x, now RES_FIXED */ RES_DYNAMIC = 9, R
        RES_FIXED = 13 /* g_settings.res_lines lines */ };
 // (11 was 67% of the display: "67%" in the settings file now loads as RES_Q75)
 // The fixed render heights the Video tab offers (lines; 900 = the Switch's docked image) and their names
-enum { N_RES_LINES = 5 };
+enum { N_RES_LINES = 6 };
 extern const int g_res_lines[N_RES_LINES];
 extern const char *const g_res_names[N_RES_LINES];
 // (1: LAS Recomp's MetalFX.) AMD FSR 3 / FSR 4 (runtime/nvn/fsr.h): temporal, where AMD's runtime runs them (else FSR 4
@@ -120,6 +120,8 @@ typedef struct {
     bool handheld;       // the Switch's mode as the game sees it (runtime/services/am.c): handheld renders the 3D at
                          // 1152 x 648 and the picture at 1280 x 720 - Nintendo's own lighter frame for a Switch away
                          // from its dock; off (TV): docked, 1600 x 900 / 1080p. Saved as switch_mode; applied live
+    bool fine_lighting;  // Video: lighting worked out at up to twice the game's resolution (runtime/nvn/vulkan/exec.c
+                         // compute_runs_per_side)
     bool preload_shaders;  // the start screen builds every shader recorded so far before PLAY (runtime/nvn/vulkan/exec.c
                            // vk_preload_start): nothing seen before pops in when it's first drawn in a session
     bool texture_mods;   // the game's textures replaced by the files in mods/ (runtime/nvn/vulkan/texmods.c), from start

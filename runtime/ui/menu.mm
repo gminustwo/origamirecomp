@@ -494,7 +494,6 @@ static bool choice(const char *label, int *value, const char *const *names, int 
 
 extern "C" double output_scale_dynamic_factor(void);
 extern "C" bool game_temporal_upscalers(void);  // runtime/hle/game.c: DLSS and FSR 3 / 4 work in this game
-extern "C" double game_scene_scale(void);       // (the 3D's lines over the picture's: under 1, the picture larger)
 extern "C" void vk_shader_record_counts(int *programs, int *pipelines);  // runtime/nvn/vulkan/exec.c
 extern "C" int texmods_count(void);                                      // runtime/nvn/vulkan/texmods.c
 extern "C" const char *texmods_folder(void);
@@ -641,8 +640,7 @@ static void tab_display(void) {
                                       "screen renders 4K). Dynamic: as sharp as your GPU keeps at full speed. 900p: the "
                                       "Switch's own. 1080p-8K: that many lines, whatever the window - more than the "
                                       "screen has is scaled down (supersampling, smoother edges). 75%% / 50%% / 25%%: a "
-                                      "share of the display, for slower machines.\n\nThe 3D renders at %.0f x %.0f%s.", rw, rh,
-                         g_settings.handheld ? "" : " (its menus and text a fifth larger, as on the Switch)");
+                                      "share of the display, for slower machines.\n\nThe game renders at %.0f x %.0f.", rw, rh);
         if (g_settings.res_mode == RES_DYNAMIC)
             snprintf(d + n, sizeof d - n, " Dynamic: %.0f%% of the display right now.", output_scale_dynamic_factor() * 100);
         if (opt_choice("Internal resolution", &ri, res, NRES, RES_MATCH_AT, d, false)) {
@@ -650,6 +648,10 @@ static void tab_display(void) {
             else g_settings.res_mode = RES_FIXED, g_settings.res_lines = g_res_lines[ri - 5];
         }
     }
+    opt_toggle("Fine lighting", &g_settings.fine_lighting, true,
+               "Works out the game's lighting at up to twice the Switch's resolution each way, so lit edges follow the "
+               "shapes instead of stepping along in the Switch's larger pixels. Costs some graphics card time above "
+               "900 lines: turn it off if the frame rate drops. Not used on integrated graphics (the Steam Deck's).");
     // NVIDIA DLSS (runtime/nvn/dlss.h): offered when origamirecomp_ngx.dll is next to the executable (Windows) or it was
     // built in (Linux); it takes over from the upscaler and anti-aliasing below, which stay for when it can't run
     bool dl_on = false;
@@ -715,17 +717,9 @@ static void tab_display(void) {
         if (game_temporal_upscalers() && n < sizeof udm)
             n += (size_t)snprintf(udm + n, sizeof udm - n, "\n\nAMD FSR 3 / 4: %s.", fsr_status());
 #endif
-        // (docked, the game's picture - its menus and text - is drawn a fifth larger than its 3D: at Match display
-        // larger than the window, so scaled down with this filter; output_scale.c)
-        bool match_down = g_settings.res_mode == RES_MATCH && game_scene_scale() < 0.999;
         if (dl_on) {
             if (n < sizeof udm) snprintf(udm + n, sizeof udm - n, "\n\nNot used while NVIDIA DLSS is on.");
             opt_disable_next();
-        } else if (match_down) {
-            if (n < sizeof udm)
-                snprintf(udm + n, sizeof udm - n, "\n\nAt Match display the 3D renders at your display's resolution "
-                         "and the game's menus and text a fifth larger, as on the Switch: this filter scales them down "
-                         "(AMD FSR 1: with Area).");
         } else if (g_settings.res_mode == RES_MATCH && !f3 && !f4) {  // (renders at the window's size: nothing to scale)
             if (n < sizeof udm)
                 snprintf(udm + n, sizeof udm - n, "\n\nNot used at Match display: the game already renders at your display's resolution.");
@@ -767,9 +761,9 @@ static void tab_display(void) {
         settings_steam_deck_preset(60);
     if (opt_button("Preset: Quality (30 fps)",
                    "Sets the options above for the best picture on a Steam Deck: the game's full docked (TV) "
-                   "picture - its 3D at 1600 x 900 and its menus at 1080p - scaled down to the screen, SMAA "
-                   "anti-aliasing, 16x texture filtering, at the game's original 30 fps. Smoother edges and finer "
-                   "detail than Performance, at half the frame rate and more battery."))
+                   "picture at 1600 x 900, scaled down to the screen, SMAA anti-aliasing, 16x texture filtering, at "
+                   "the game's original 30 fps. Smoother edges and finer detail than Performance, at half the frame "
+                   "rate and more battery."))
         settings_steam_deck_preset(30);
     opt_end();
 }

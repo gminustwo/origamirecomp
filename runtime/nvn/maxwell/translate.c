@@ -741,7 +741,8 @@ static const char *RSC2(Ctx *c, int slot, const char *fmt, ...) {
     // shader; the MSL renderer binds no vertex scale table)
     if (c->stage == STAGE_VERTEX && !c->glsl) { snprintf(o, 1024, "%s", inner); return o; }
     c->uses_rscale = true;
-    snprintf(o, 1024, "rsc(%s, rscale[%d])", inner, slot + 1);
+    // (compute: the texel of this run's share of a scaled image's block, exec.c compute_runs_per_side)
+    snprintf(o, 1024, "%s(%s, rscale[%d])", c->stage == STAGE_COMPUTE && c->glsl ? "rsc_run" : "rsc", inner, slot + 1);
     return o;
 }
 
@@ -1520,8 +1521,11 @@ static void emit_sust(Ctx *c, uint64_t w) {
            coord, coord + 1, v[0], v[1], v[2], v[3], 40 + slot);
         sp(&c->body, "      if (s_.x == 1.0f && s_.y == 1.0f) imageStore(img%d, %s(g_%s), v_);\n", slot,
            lay[0] ? "ivec3" : "ivec2", lay);
-        sp(&c->body, "      else { ivec2 a_ = ivec2(floor(vec2(g_) * s_)), b_ = min(max(ivec2(floor(vec2(g_ + 1) * s_)), a_ + 1), "
-                     "imageSize(img%d).xy);\n", slot);
+        sp(&c->body, "      else { ivec2 a_ = ivec2(floor(vec2(g_) * s_)), b_ = max(ivec2(floor(vec2(g_ + 1) * s_)), a_ + 1);\n");
+        if (c->stage == STAGE_COMPUTE)  // (this run's share of the block: rsc_run reads the same texels)
+            sp(&c->body, "        ivec2 w_ = b_ - a_, i_ = ivec2(rscale[0].xy), n_ = ivec2(max(int(rscale[0].z), 1));\n"
+                         "        b_ = a_ + w_ * (i_ + 1) / n_; a_ += w_ * i_ / n_;\n");
+        sp(&c->body, "        b_ = min(b_, imageSize(img%d).xy);\n", slot);
         sp(&c->body, "        for (int y_ = a_.y; y_ < b_.y; y_++) for (int x_ = a_.x; x_ < b_.x; x_++) "
                      "imageStore(img%d, %s(ivec2(x_, y_)%s), v_); } }\n", slot, lay[0] ? "ivec3" : "ivec2", lay);
         return;
@@ -2960,6 +2964,10 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[%d]; };\n", set,
            key && (key->x_mode & 1) ? 66 : 65);  // ([65]: mirror mode's render target width)
         info->uses_rscale = true;
+        if (stage == STAGE_COMPUTE)  // rscale[0]: the run's x and y, the runs a side (exec.c dispatch_compute)
+            sp(&s, "uvec2 rsc_run(uvec2 c, vec4 s) { if (rscale[0].z <= 1.0f || (s.x == 1.0f && s.y == 1.0f)) return rsc(c, s);\n"
+                   "    uvec2 a = uvec2(floor(vec2(c) * s.xy)), b = max(uvec2(floor(vec2(c + 1u) * s.xy)), a + 1u);\n"
+                   "    return min(a + (b - a) * uvec2(rscale[0].xy) / uint(rscale[0].z), b - 1u); }\n");
     }
     for (int i = 0; i < info->nimg; i++) {
         static const char *const names[] = {[TEXTYPE_1D] = "image1D", [TEXTYPE_1D_ARRAY] = "image1DArray", [TEXTYPE_2D] = "image2D",

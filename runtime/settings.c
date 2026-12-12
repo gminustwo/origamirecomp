@@ -38,6 +38,7 @@ Settings g_settings = {
     .ff_speed = 4,
     .show_fps = false,
     .frame_rate = 30,
+    .fine_lighting = true,
     .vsync = true,
     .vsync_mode = VSYNC_MAILBOX,
     .hint_on_l3 = true,
@@ -95,8 +96,8 @@ int settings_hint_wait_index(int seconds) {
     return best;
 }
 
-const int g_res_lines[N_RES_LINES] = {900, 1080, 1440, 2160, 4320};
-const char *const g_res_names[N_RES_LINES] = {"900p (Switch)", "1080p", "1440p", "4K", "8K"};
+const int g_res_lines[N_RES_LINES] = {900, 1080, 1440, 2160, 2880, 4320};
+const char *const g_res_names[N_RES_LINES] = {"900p (Switch)", "1080p", "1440p", "4K", "5K (2880p)", "8K"};
 
 // the offered height nearest to `lines` (a hand-edited larecomp.ini, LAS's "2x")
 static int res_snap(int lines) {
@@ -173,9 +174,8 @@ void settings_steam_deck_preset(int fps) {
     // Performance: the Switch's handheld mode at the screen's resolution - its 3D at 1152 x 648 instead of 1600 x 900,
     // and its tiled lighting, a compute pass over every one of the game's pixels whatever the internal resolution,
     // half the work (14 -> 7.4 ms on Overlook Tower 2F). Uncapped there: 81 fps (75% gave only 3.5% more than Match).
-    // Quality: the docked picture whole - the game's 1600 x 900 3D and 1080p menus (900p: the 3D at its own 900 lines,
-    // output_scale.c game_scene_scale), scaled down to the screen (FSR 1's setting downscales with the area filter:
-    // exec.c post), SMAA, 16x filtering - at the game's own 30 fps.
+    // Quality: the docked picture whole at 900 lines (its 3D's own size), scaled down to the screen (FSR 1's setting
+    // downscales with the area filter: exec.c post), SMAA, 16x filtering - at the game's own 30 fps.
     g_settings.res_mode = quality ? RES_FIXED : RES_MATCH;
     if (quality) g_settings.res_lines = 900;
     g_settings.upscaler = UPSCALE_FSR1;
@@ -267,6 +267,7 @@ void settings_load(void) {
 
         else if (!strcmp(key, "preload_shaders")) g_settings.preload_shaders = atoi(val) != 0;
         else if (!strcmp(key, "switch_mode")) g_settings.handheld = !strcmp(val, "handheld"), mode_key = true;
+        else if (!strcmp(key, "fine_lighting")) g_settings.fine_lighting = atoi(val) != 0;
         else if (!strcmp(key, "texture_mods")) g_settings.texture_mods = atoi(val) != 0;
         else if (!strcmp(key, "dump_textures")) g_settings.dump_textures = atoi(val) != 0;
         else if (!strcmp(key, "mods_order")) snprintf(g_settings.mods_order, sizeof g_settings.mods_order, "%s", val);
@@ -462,6 +463,7 @@ static void write_settings(void *o) {
     }
     put(o, "preload_shaders = %d\n", g_settings.preload_shaders);
     put(o, "switch_mode = %s\n", g_settings.handheld ? "handheld" : "tv");
+    put(o, "fine_lighting = %d\n", g_settings.fine_lighting);
     put(o, "texture_mods = %d\ndump_textures = %d\n", g_settings.texture_mods, g_settings.dump_textures);
     if (g_settings.mods_order[0]) put(o, "mods_order = %s\n", g_settings.mods_order);
     if (g_settings.mods_disabled[0]) put(o, "mods_disabled = %s\n", g_settings.mods_disabled);

@@ -1108,8 +1108,7 @@ void backend_present(NvnTexture *t) {
         extern bool widescreen_allowed(void);  // runtime/hle/game.c
         // render scale + placement in the window: runtime/nvn/output_scale.c (Video tab "Internal resolution");
         // no GPU timer here (-1): dynamic resolution goes by the frame time. The scale is of the presented image's
-        // own size (MPR: 1600x900), by the 3D's lines in it (game_scene_scale: here 900 of the picture's 1080), so
-        // Match display renders the 3D at the window's resolution.
+        // own size (MPR: 1600x900), so Match display renders at the window's resolution.
         // the game's image: the crop rectangle when it's a smaller part of the texture (uv: texel rows from the
         // texture's first, as the window's origin mode reads them - present.vert flips for a lower-left origin)
         const int *cr = g_present_crop;
@@ -1128,11 +1127,9 @@ void backend_present(NvnTexture *t) {
             static double pdw, pdh, psx, psy;
             static uint32_t pbw, pbh;
             if (dw != pdw || dh != pdh || sx != psx || sy != psy || gw != pbw || gh != pbh) {
-                double r3w, r3h;
-                output_scale_render_size(&r3w, &r3h);
-                LOG("[scale] frame %llu window %.0fx%.0f, game image %ux%u%s -> render %ux%u, its 3D %.0fx%.0f (scale %.3f)\n",
+                LOG("[scale] frame %llu window %.0fx%.0f, game image %ux%u%s -> render %ux%u (scale %.3f)\n",
                     (unsigned long long)total_frames, dw, dh, gw, gh, cropped ? " (cropped)" : "",
-                    (unsigned)lround(gw * sx), (unsigned)lround(gh * sy), r3w, r3h, sy);
+                    (unsigned)lround(gw * sx), (unsigned)lround(gh * sy), sy);
             }
             pdw = dw, pdh = dh, psx = sx, psy = sy, pbw = gw, pbh = gh;
         }
@@ -1173,6 +1170,8 @@ void backend_present(NvnTexture *t) {
     } else {
         renderer_submit();
     }
+    extern void vk_textures_rescale(void);  // (textures.c: a new render size's targets, the old ones freed first)
+    vk_textures_rescale();
     extern void vk_prof_frame(uint64_t frame, uint64_t present_ns);
     vk_prof_frame(total_frames, SDL_GetTicksNS() - t0);
     frames++;
