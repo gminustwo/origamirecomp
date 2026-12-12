@@ -137,6 +137,13 @@ int32_t rt_whole_steps(uint64_t key, float step) {
     return slot[i].whole;
 }
 
+// The step for a loop that runs once for each vsync in it (tools/patches.py JUMP_STEP_READS: Mario's jump): the whole
+// steps above 60 FPS. At 30 and 60 the game's own step as it is, not cut to a whole number: were the game's clock slowed,
+// its 0.6 would be 0 there and Mario would hang in the air.
+float rt_loop_steps(uint64_t key, float step) {
+    return rt_mod(MOD_FPS_FREE) ? (float)rt_whole_steps(key, step) : step;
+}
+
 // The same for a step handed to an animation (tools/patches.py WHOLE_STEP_ARGS: the battle's action list sliding in),
 // added up per animation (obj) instead of per clock: a table of the animations stepped lately (each frame's first call
 // adds that frame's step; another call in the same frame gets the same whole steps). An animation not stepped for 10 s

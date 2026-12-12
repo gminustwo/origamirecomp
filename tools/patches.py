@@ -222,17 +222,18 @@ for _a in WHOLE_STEP_ARGS:
 # Mario's jump (0x7000581060, x0 his controller, x8 = [x0 + 0x40] its record, y at +0x34): a loop runs once per vsync
 # of the frame step - `s2 = step; do { tick; displacement += the filter's output; s2 -= 1 } while (s2 > 0)` - then keeps
 # the frame's displacement within half the step times a top speed. A step of 1.02 ran it twice and the cap (0.51 x top
-# speed) cut that frame's two ticks to one: from 60 FPS, with the step as measured, a jump came out 15% lower and 30%
-# shorter. Both reads of the step (`ldr s2, [x10, #0x10]` before the loop, `ldr s2, [x9, #0x10]` for the cap) get the
-# whole steps of rt_whole_steps: as many ticks as vsyncs have passed, the cap their count.
+# speed) cut that frame's two ticks to one, and a step of 0.5 (120 FPS) ran it once with half the cap: jumps 2.28 high at
+# 120 and 1.98 at 144, against 3.75 at 30 and 60. Both reads of the step (`ldr s2, [x10, #0x10]` before the loop, `ldr
+# s2, [x9, #0x10]` for the cap) go through runtime/hle/game.c rt_loop_steps: above 60 FPS as many ticks as vsyncs have
+# passed, the cap their count.
 JUMP_STEP_READS = {0x700058107c: (0xbd401142, 10), 0x70005810f8: (0xbd401122, 9)}
 
 
 def _jump_step(gen, a):
     word, base = JUMP_STEP_READS[a]
     assert gen.word(a) == word, f'{a:#x}: not ldr s2, [x{base}, #0x10]'
-    return (_own(gen, a) + f' {{ extern int32_t rt_whole_steps(uint64_t, float); '
-            f'FP_SETS(2, (float)rt_whole_steps(c->x[{base}] + 0x10ull, VSF32(2))); }}')
+    return (_own(gen, a) + f' {{ extern float rt_loop_steps(uint64_t, float); '
+            f'FP_SETS(2, rt_loop_steps(c->x[{base}] + 0x10ull, VSF32(2))); }}')
 
 
 for _a in JUMP_STEP_READS:
