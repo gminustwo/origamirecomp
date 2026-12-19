@@ -2,13 +2,13 @@
 
 [![release](https://img.shields.io/github/v/release/gminustwo/origamirecomp?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://github.com/gminustwo/origamirecomp/releases/latest)
 [![downloads](https://img.shields.io/github/downloads/gminustwo/origamirecomp/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/origamirecomp/releases)
-[![Discord](https://img.shields.io/discord/1578498908102066188?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/RKHtppyDE9)
+[![Discord](https://img.shields.io/discord/1576040809227227343?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/AxmxK2dmRR)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
 **OrigamiRecomp** runs *Paper Mario: The Origami King* (Nintendo Switch, 2020) natively on Windows, macOS
 (Apple Silicon) and Linux, including the Steam Deck. The game's code is statically recompiled.
 
-Chat and news: the project's Discord server, https://discord.gg/RKHtppyDE9 (also **DISCORD** on the start screen; bug
+Chat and news: the project's Discord server, https://discord.gg/AxmxK2dmRR (also **DISCORD** on the start screen; bug
 reports go on [Issues](https://github.com/gminustwo/origamirecomp/issues), below, and feature requests on
 [Discussions](https://github.com/gminustwo/origamirecomp/discussions/categories/feature-requests)).
 To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar) (also **BUY ME A COFFEE** on the start
