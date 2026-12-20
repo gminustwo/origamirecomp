@@ -1930,6 +1930,7 @@ typedef struct {
     VkDescriptorSetLayout set_layout[3];
     VkPipelineLayout layout;
     bool vs_uses_vid;
+    bool tone;           // its fragment shader is the game's tone curve (hdr.c hdr_patch_shader)
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     VsSim *vsim;         // the vertex shader run on the CPU (cpu_vs_init; render thread), if it is a simple one
     int8_t vsim_state;   // 0 not tried, 1 built, 2 not a simple shader
@@ -2129,8 +2130,7 @@ static void translate_program(void *arg) {
         atomic_store(&p->state, 2);
         return;
     }
-    if (hdr_patch_tonemap(&p->fi->msl))  // (hdr.c: highlights past paper white when frames go out as HDR)
-        LOG("[hdr] the tonemapper (code %llx) patched for HDR\n", (unsigned long long)p->code[1]);
+    if (hdr_patch_shader(&p->fi->msl)) p->tone = p->fi->uses_rscale = true;  // (hdr.c: highlights past white with HDR on)
     override_glsl(&p->vi->msl, p->code[0], "vs");
     override_glsl(&p->fi->msl, p->code[1], "fs");
     if (p->has_gs) override_glsl(&p->gi->msl, p->code[2], "gs");  // (emulated: inside the vs source)
@@ -3104,8 +3104,7 @@ static int preload_count(void) {
 // folder) and checked against the program's hash, so the pre-load builds them too: a first visit
 // anywhere the list covers draws at once, with no pop-in and no build hitch. Once per list (cache/shader_list.done
 // holds its hash). Pipelines are made this device's: depth / stencil and vertex formats as draw_ picks them here (an
-// AMD GPU, the Steam Deck's, has no D24S8: the list's pipelines come from an NVIDIA one), and each with an 8-bit sRGB
-// or 16-bit float target also gets its twin with the other one (HDR on or off: textures.c hdr_target). A program with
+// AMD GPU, the Steam Deck's, has no D24S8: the list's pipelines come from an NVIDIA one). A program with
 // a geometry shader is taken only by a device that runs it the same way (g_vk.geometry: gs or emul).
 // (test) LARECOMP_NO_SHADER_LIST=1: not used; LARECOMP_SHADER_LIST_AGAIN=1: used again though done.
 static const char shader_list_b64[] =
@@ -3377,15 +3376,8 @@ static void shader_list_seed(void) {
         pthread_mutex_unlock(&rec_lock);
         if (!ours) continue;
         if (!list_pipe_here(&r)) { pipes_skipped++; continue; }
-        RecPipe twin = r;  // (the HDR / SDR twin: an 8-bit sRGB target made 16-bit float, or back)
-        bool has_twin = false;
-        for (uint32_t c = 0; c < r.k.ncolor && c < 8; c++) {
-            if (r.k.color[c] == VK_FORMAT_R8G8B8A8_SRGB) twin.k.color[c] = VK_FORMAT_R16G16B16A16_SFLOAT, has_twin = true;
-            else if (r.k.color[c] == VK_FORMAT_R16G16B16A16_SFLOAT) twin.k.color[c] = VK_FORMAT_R8G8B8A8_SRGB, has_twin = true;
-        }
         pthread_mutex_lock(&rec_lock);
         pipes_added += list_pipe_add(&r);
-        if (has_twin) pipes_added += list_pipe_add(&twin);
         pthread_mutex_unlock(&rec_lock);
     }
     if (at <= n) cs_list_seed(b + at, n - at, lh.ncs, files, lh.nfiles, gf);  // (then its compute programs)
@@ -3404,6 +3396,21 @@ void vk_preload_seed_progress(int *done, int *total) {  // (programs looked at a
     if (*done > *total) *done = *total;
 }
 
+// With HDR on, what the game draws into its picture goes into an RGBA16F one (textures.c hdr_target): those pipelines too,
+// from the recorded ones that draw into the 10-bit or sRGB one, so the first HDR session doesn't build them as it draws.
+static void pre_hdr_twins(PreParse *pp) {
+    int n = pp->nl, added = 0;
+    for (int i = 0; i < n; i++) {
+        RecPipe t = pp->pipes[i];
+        if (t.k.ncolor != 1 || (t.k.color[0] != VK_FORMAT_A2B10G10R10_UNORM_PACK32 && t.k.color[0] != VK_FORMAT_R8G8B8A8_SRGB)) continue;
+        t.k.color[0] = VK_FORMAT_R16G16B16A16_SFLOAT;
+        bool have = false;
+        for (int k = 0; k < pp->nl && !have; k++) have = !memcmp(&pp->pipes[k], &t, sizeof t);
+        if (!have) pre_note(pp, REC_PIPE, (const uint8_t *)&t, sizeof t), added++;
+    }
+    LOG("[hdr] %d pipelines more to pre-load, for the picture in HDR\n", added);
+}
+
 static void *preload_thread(void *arg) {
     (void)arg;
     uint64_t t0 = plat_now_ns();
@@ -3418,6 +3425,7 @@ static void *preload_thread(void *arg) {
     if (b) rec_parse(b, n, pre_note, &pp);
     pthread_mutex_unlock(&rec_lock);
     free(b);
+    if (g_settings.hdr) pre_hdr_twins(&pp);
     // the programs by their inputs' hash, each as get_program would make it (its code: the record's copies)
     for (pre_cap = 16; pre_cap < (size_t)pp.np * 2; pre_cap *= 2) {}
     pre_tab = calloc(pre_cap, sizeof *pre_tab);
@@ -5200,7 +5208,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
     if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
     for (int k = 0; k < 8; k++) rs[40 + k][0] = rs[40 + k][1] = 1;  // (storage images' scales: set below)
     rs[65][0] = g_mirror_w;
-    // (the patched tonemapper: hdr.c hdr_patch_tonemap)
+    // (the patched tone curve: hdr.c hdr_patch_shader)
     rs[64][1] = vk_hdr_scene_gain(), rs[64][2] = vk_hdr_shoulder(), rs[64][3] = vk_hdr_wide();
     for (int i = 0; i < p->nbinds; i++) {
         VkBindingInfo *b = &p->binds[i];
@@ -6512,6 +6520,22 @@ static void draw(CmdRec *r, bool indexed) {
     PROF_ADD(prof_draw);
 }
 static uint64_t prof_tp_;
+// HDR output (hdr.c): the targets the picture goes through after the game's tone curve, found as it's drawn - the curve's
+// own, and each 8 or 10-bit one a full-screen pass copies such a picture into (the game image, the presented images, the
+// pause screen's snapshot and its blurs). textures.c makes them RGBA16F.
+static void hdr_note_pass(const Prog *pr, const CmdRec *r, bool indexed) {
+    extern bool renderer_hdr_targets(void);
+    NvnTexture *t = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
+    if (!renderer_hdr_targets() || !t || indexed || r->x[2] != 3 || (st.color_state[0] & 1)) return;  // (blended: not a copy)
+    if ((t->format != 0x3D && t->format != 0x25 && t->format != 0x38) || (t->backend && ((TexBackend *)t->backend)->hdr_pic)) return;
+    bool pic = pr->tone;
+    for (int i = 0; i < pr->fi->ntex && i < 64 && !pic; i++) {
+        const NvnTexture *x = shader_texture_object(1, &pr->fi->tex[i]);
+        pic = x && x->backend && ((const TexBackend *)x->backend)->hdr_pic;
+    }
+    if (pic) vk_tex(t, true)->hdr_pic = true;
+}
+
 static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tp_ = SDL_GetTicksNS();
     if (!st.program) SKIP(SKIP_NOPROG);
@@ -6610,6 +6634,7 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
+    hdr_note_pass(pr, r, indexed);
     dlss_before_draw();  // (the HUD mask's copy: before the pass begins)
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
@@ -7570,7 +7595,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     // GPU faulted (device lost as the title's attract movie started).
     float tsx, tsy;
     renderer_texture_scale(t, &tsx, &tsy);
-    if ((tsx != 1 || tsy != 1) && level == 0 && !array && nz == 1 && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
+    if ((tsx != 1 || tsy != 1 || b->hdr) && level == 0 && !array && nz == 1 && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT) {
         VkFormat f = b->hdr ? vk_format(t->format) : b->format;
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
                                 .extent = {t->width, t->height, 1}, .mipLevels = 1, .arrayLayers = 1,
@@ -7696,6 +7721,7 @@ static void copy_texture(const TexRefRec *src, const TexRefRec *dst, uint64_t fl
     dl_note("copy texture %ux%u f%#x -> %ux%u f%#x (%p -> %p)", st_->width, st_->height, st_->format, dt->width, dt->height,
             dt->format, (void *)st_, (void *)dt);
     TexBackend *s = vk_tex(st_, false), *d = vk_tex(dt, true);
+    if (s->hdr && !d->hdr_pic && dt->format == st_->format && !dst->region[3]) d->hdr_pic = true, d = vk_tex(dt, true);  // (HDR: hdr_note_pass)
     renderer_mark_gpu_owned(dt);
     if (renderer_texture_presented(dt) && st_->width == dt->width && st_->height == dt->height) renderer_texture_mark_presented(st_);
     renderer_texture_first_write(dt);
@@ -8279,7 +8305,7 @@ static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, double ow_d, 
     TexBackend *src_tb = b;  // (the image `v` is a view of, and its format: for DLSS)
     VkFormat src_fmt = raw_format(b);
     if (vk_hdr_frame()) {  // an HDR frame: SMAA, FSR and DLSS (made for gamma-encoded pictures) on the image as PQ
-        float m[8] = {tex_linear(b) ? 0.0f : 1.0f, vk_hdr_ui_nits()};
+        float m[8] = {tex_linear(b) ? 0.0f : 1.0f, vk_hdr_ui_nits(), vk_hdr_wide() > 0 ? 0.0f : 1.0f};
         TexBackend *e = post_image(5, b->width, b->height);
         VkImageView in[3] = {v};
         post_pass(cb, "hdr_encode.frag", in, 1, e, m, false);
@@ -8380,7 +8406,7 @@ void vk_present_draw(VkCommandBuffer cb, TexBackend *b, float vx, float vy, floa
         float pc[16];
         memcpy(pc, pv, 32);
         pc[8] = pq ? 2.0f : tex_linear(b) ? 0.0f : 1.0f, pc[9] = vk_hdr_ui_nits(), pc[10] = lin_sdr;
-        pc[11] = pc[12] = pc[13] = pc[14] = pc[15] = 0;
+        pc[11] = vk_hdr_wide() > 0 ? 0.0f : 1.0f, pc[12] = pc[13] = pc[14] = pc[15] = 0;
         VkViewport vp = {vx, vy, vw, vh, 0, 1};
         vkCmdSetViewport(cb, 0, 1, &vp);
         VkFormat f = lin_sdr ? g_vk.sc_format : VK_FORMAT_R16G16B16A16_SFLOAT;

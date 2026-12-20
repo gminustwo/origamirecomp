@@ -561,54 +561,52 @@ static void tab_display(void) {
             g_settings.frame_rate = fps[i];
     }
     // (runtime/nvn/vulkan/device.c present_mode; the swapchain is remade on a change)
-    if (PRIME_OPTIONS) {  // (HDR's highlights come from patching Prime's tonemapper, hdr.c hdr_patch_tonemap: TTYD's
-                          // isn't patched yet, so HDR would show the ordinary picture)
-        opt_section("HDR");
-        {   // (runtime/nvn/vulkan/hdr.c; device.c makes the swapchain again on a change)
-            int st = vk_hdr_status();
-            char d[900];
-            snprintf(d, sizeof d,
-                     "High dynamic range: the bright parts of the picture - the sun on the snow, lights, explosions, beam "
-                     "shots, lava - go past the brightness of white menus, up to your display's peak, while the rest of "
-                     "the picture looks as it always has. Needs an HDR display with HDR turned on in the system's display "
-                     "settings (Windows: Settings > System > Display > Use HDR).\n\n%s",
-                     st == 2 ? "On: the game goes to your display as HDR." :
-                     st == 1 ? "Your display takes HDR." :
-                     "Your display isn't taking HDR right now: turn on HDR in the system's display settings (it applies "
-                     "at once).");
-            if (st == 0 && !g_settings.hdr) opt_disable_next();
-            opt_toggle("HDR", &g_settings.hdr, false, d);
-            if (!g_settings.hdr) opt_disable_next();
-            opt_int("Peak brightness", &g_settings.hdr_peak, HDR_PEAK_MIN, HDR_PEAK_MAX, 50, 1000, "%d nits",
-                    "The brightest your display gets, in nits (cd/m2): the game's brightest highlights are made to reach "
-                    "it and no further, so nothing clips. The Windows HDR Calibration app, or your display's "
-                    "specifications, tell what it is (often 600 to 1000 for a monitor, 1000 to 2000 for a TV).");
-            if (!g_settings.hdr) opt_disable_next();
-            opt_int("Paper white", &g_settings.hdr_paper, HDR_PAPER_MIN, HDR_PAPER_MAX, 10, 200, "%d nits",
-                    "How bright white is - the menus, the HUD, a white wall in daylight: everything up to the game's own "
-                    "white. 200 suits most rooms; more in a bright room, less in a dark one. The highlights go above it "
-                    "up to the peak brightness.");
-            if (!g_settings.hdr) opt_disable_next();
-            {   // (issue #92; hdr.c vk_hdr_ui_nits)
-                char f[40];
-                snprintf(f, sizeof f, "%%d%%%% (%d nits)", (int)lroundf(vk_hdr_ui_nits()));
-                opt_int("HUD brightness", &g_settings.hdr_hud, HDR_HUD_MIN, HDR_HUD_MAX, 5, 100, f,
-                        "How bright the HUD is next to the world, as a part of paper white: the visor's readouts, scan "
-                        "text and the helmet, and the game's menus, map and this menu with them. Lower it when the HUD "
-                        "looks too bright over a darker world (in a dark room especially), raise it to make it stand out. "
-                        "The world keeps its brightness; at 100% the HUD is as bright as paper white.");
-            }
-            if (!g_settings.hdr) opt_disable_next();
-            opt_int("Wide color", &g_settings.hdr_wide, 0, HDR_WIDE_MAX, 5, 0, "%d%%",
-                    "Makes the world's colors richer - lava, energy, plants, water, Phazon, the sky - out into the wider "
-                    "color range HDR displays have, past what an ordinary (SDR) screen can show (up to BT.2020 at 100%: "
-                    "your display shows as much of it as it can). The game has no colors of its own past the ordinary "
-                    "range: these are made from its colors, so Off keeps the game's look. The more colorful something "
-                    "is, the more it changes; grays stay gray, nothing gets brighter or darker, and the HUD, visors and "
-                    "menus keep their colors.",
-                    "Off");
+    opt_section("HDR");
+    {   // (runtime/nvn/vulkan/hdr.c; device.c makes the swapchain again on a change)
+        int st = vk_hdr_status();
+        char d[900];
+        snprintf(d, sizeof d,
+                 "High dynamic range: flames, lamps, sparkles and paper in bright sun go past the brightness of white, "
+                 "up to your display's peak. The game works these out but cuts them off at white on an ordinary (SDR) "
+                 "screen. The rest of the picture looks as it always has. If the game looks too dark to you, raise Paper "
+                 "white.\n\nNeeds an HDR display with HDR turned "
+                 "on in the system's display settings (Windows: Settings > System > Display > Use HDR).\n\n%s",
+                 st == 2 ? "On: the game goes to your display as HDR." :
+                 st == 1 ? "Your display takes HDR." :
+                 "Your display isn't taking HDR right now: turn on HDR in the system's display settings (it applies "
+                 "at once).");
+        if (st == 0 && !g_settings.hdr) opt_disable_next();
+        opt_toggle("HDR", &g_settings.hdr, false, d);
+        if (!g_settings.hdr) opt_disable_next();
+        opt_int("Peak brightness", &g_settings.hdr_peak, HDR_PEAK_MIN, HDR_PEAK_MAX, 50, 1000, "%d nits",
+                "The brightest your display gets, in nits (cd/m2): the game's brightest lights are made to near it and "
+                "go no further, so nothing clips. The Windows HDR Calibration app, or your display's specifications, "
+                "tell what it is (often 600 to 1000 for a monitor, 1000 to 2000 for a TV).");
+        if (!g_settings.hdr) opt_disable_next();
+        opt_int("Paper white", &g_settings.hdr_paper, HDR_PAPER_MIN, HDR_PAPER_MAX, 10, 200, "%d nits",
+                "How bright white is, and the whole picture with it: menus, speech bubbles, a white wall in daylight. "
+                "200 suits most rooms; more in a bright room or for a brighter game, less in a dark room. The lights go "
+                "above it up to the peak brightness.");
+        if (!g_settings.hdr) opt_disable_next();
+        {   // (hdr.c vk_hdr_ui_nits)
+            char f[40];
+            snprintf(f, sizeof f, "%%d%%%% (%d nits)", (int)lroundf(vk_hdr_ui_nits()));
+            opt_int("HUD brightness", &g_settings.hdr_hud, HDR_HUD_MIN, HDR_HUD_MAX, 5, 100, f,
+                    "How bright the game's 2D is next to its world, as a part of paper white: the HUD, speech bubbles "
+                    "and menus, and this menu with them. Lower it when they look too bright in a dark room. The world "
+                    "keeps its brightness; at 100% they are as bright as paper white.");
         }
-
+        if (!g_settings.hdr) opt_disable_next();
+        opt_int("Wide color", &g_settings.hdr_wide, 0, HDR_WIDE_MAX, 5, 0, "%d%%",
+                "Makes the world's colors richer, out into the wider color range HDR displays have, past what an "
+                "ordinary (SDR) screen can show. The game has no colors of its own out there: these are made from its "
+                "colors, so Off keeps the game's look. The more colorful something is, the more it changes; grays stay "
+                "gray, nothing gets brighter or darker, and the HUD and menus keep their colors.",
+                "Off");
+        if (opt_button("Reset the HDR settings", "Peak brightness 1000 nits, Paper white 200 nits, HUD brightness 100%, Wide "
+                       "color off. HDR itself stays as it is.")) {
+            g_settings.hdr_peak = 1000, g_settings.hdr_paper = 200, g_settings.hdr_hud = 100, g_settings.hdr_wide = 0;
+        }
     }
     opt_section("Rendering");
     // the Switch's mode as the game sees it (runtime/services/am.c), live
