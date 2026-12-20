@@ -150,6 +150,9 @@ extern bool maxwell_cs_gmem_map;
 // (GLSL) branchy shaders as blocks and loops rather than a switch in a loop: only where the driver is known to take them
 // (RADV; NVIDIA's compiler crashed on one of TTYD's) - set by the renderer before anything is translated
 extern bool maxwell_flow_struct;
+// (GLSL) the GPU may run more than 32 threads as one subgroup (AMD: 64): each 32 of them are one of the game's groups
+// (translate.c glsl_wide) - set by the renderer before anything is translated
+extern bool maxwell_wide_groups;
 extern uint32_t maxwell_smem_size;  // (GLSL compute) the program's shared memory in bytes, 0 unknown (set by the renderer)
 // (GLSL vertex, not before a geometry shader) the clip distances a shader writes (attributes 0x2c0 - 0x2dc) as
 // gl_ClipDistance: the renderer sets it where the device has them (shaderClipDistance); else they're left out as before
