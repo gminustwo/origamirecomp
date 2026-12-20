@@ -154,6 +154,21 @@ static bool dev_has_ext(VkPhysicalDevice pd, const char *name) {
     return has;
 }
 
+// How many threads the GPU runs as one group: the game's shaders are made for NVIDIA's 32 (translate.c glsl_wide, issue
+// #21). (test) LARECOMP_WIDE_GROUPS=0 / 1: wider ones as if they were 32 / handled, whatever the GPU says.
+static void subgroup_width(void) {
+    VkPhysicalDeviceSubgroupSizeControlProperties sc = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+    bool ctl = g_vk.api >= VK_API_VERSION_1_3 || dev_has_ext(g_vk.phys, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
+    VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES, .pNext = ctl ? &sc : NULL};
+    VkPhysicalDeviceProperties2 p2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
+    uint32_t most = sc.maxSubgroupSize > sg.subgroupSize ? sc.maxSubgroupSize : sg.subgroupSize;
+    const char *e = getenv("LARECOMP_WIDE_GROUPS");
+    maxwell_wide_groups = e ? atoi(e) != 0 : most > 32;
+    LOG("[shader] thread groups of %u (%u to %u)%s\n", sg.subgroupSize, sc.minSubgroupSize ? sc.minSubgroupSize : sg.subgroupSize,
+        most, maxwell_wide_groups ? ": each 32 as one of the game's" : most > 32 ? ": taken as the game's 32" : "");
+}
+
 // Discrete GPU first (LARECOMP_GPU=<index> picks one), then the newest Vulkan (1.1 at least: older ones through
 // compat.c); needs a queue that can present. LARECOMP_VK_API=1.1|1.2: use it at that version (a test of compat.c).
 static void pick_device(void) {
@@ -251,6 +266,7 @@ static void pick_device(void) {
     if (getenv("LARECOMP_FLOW_STRUCT")) maxwell_flow_struct = atoi(getenv("LARECOMP_FLOW_STRUCT")) != 0;
     LOG("[shader] branchy shaders as %s%s\n", maxwell_flow_struct ? "blocks and loops" : "a switch in a loop",
         getenv("LARECOMP_FLOW_STRUCT") ? " (LARECOMP_FLOW_STRUCT)" : maxwell_flow_struct ? " (RADV)" : " (blocks and loops: RADV only)");
+    subgroup_width();
 }
 
 // The GPU in use, by its driver's name for it ("" before the device is chosen): the bug report's setup (runtime/report.c)
@@ -597,14 +613,16 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
 #undef COMPAT_OFF
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
-    {   // (Advanced tab: the GPU's clocks held at their top - turbo.c, which follows the setting by itself)
-        extern void vk_turbo_start(void);
-        vk_turbo_start();
-    }
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
     vk_compat_load();
     if (dlss_exts) dlss_init(g_vk.inst, g_vk.phys, g_vk.dev, (void *)vkGetInstanceProcAddr, (void *)vkGetDeviceProcAddr);
     if (fsr_feat) fsr_init(g_vk.inst, g_vk.phys, g_vk.dev, (void *)vkGetDeviceProcAddr);
+    // (after FSR's start: its thread makes a Vulkan device of its own, and RivaTuner Statistics Server's layer locked up
+    // when that met FSR's vkGetDeviceProcAddr - the start screen hung in 4 of 7 starts: discussion #15)
+    {   // (Advanced tab: the GPU's clocks held at their top - turbo.c, which follows the setting by itself)
+        extern void vk_turbo_start(void);
+        vk_turbo_start();
+    }
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .vulkanApiVersion = g_vk.api};

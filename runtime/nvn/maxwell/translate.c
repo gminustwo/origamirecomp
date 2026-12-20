@@ -34,6 +34,7 @@ static uint32_t smem_words(void) {
 bool maxwell_gmem_window;
 bool maxwell_cs_gmem_map = true;
 bool maxwell_flow_struct;
+bool maxwell_wide_groups;
 bool maxwell_clip_distances;
 const uint8_t *maxwell_dbg_code;
 uint32_t maxwell_dbg_pc;
@@ -2300,11 +2301,12 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         if (op == 3) { fail(c, "vote op 3"); return; }
         const char *pv = P((int)bits(w, 39, 3), bits(w, 42, 1));
         if (c->glsl) {
-            static const char *const fn[] = {"subgroupAll", "subgroupAny", "subgroupAllEqual"};
+            static const char *const fn[2][3] = {{"subgroupAll", "subgroupAny", "subgroupAllEqual"},
+                                                 {"warpAll", "warpAny", "warpAllEqual"}};
             c->uses_vote = true;
             sp(&c->body, "    { bool vp = %s;\n", pv);
-            if (d != RZ) set_reg(c, d, "subgroupBallot(vp).x");
-            if (pd != PT) { c->pred_used[pd] = 1; sp(&c->body, "      p%d = %s(vp);\n", pd, fn[op]); }
+            if (d != RZ) set_reg(c, d, maxwell_wide_groups ? "warpBallot(vp)" : "subgroupBallot(vp).x");
+            if (pd != PT) { c->pred_used[pd] = 1; sp(&c->body, "      p%d = %s(vp);\n", pd, fn[maxwell_wide_groups][op]); }
             sp(&c->body, "    }\n");
         } else {
             static const char *const fn[] = {"simd_all(vp)", "simd_any(vp)", "(simd_all(vp) || !simd_any(vp))"};
@@ -2601,8 +2603,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         if (c->stage == STAGE_VERTEX) {
             set_reg(c, d, R(a));  // no SIMD-group functions in vertex functions: lane-local value
         } else if (c->glsl) {  // a quad xor (lane mask < 4) is the subgroup xor within the quad
-            static const char *const fn[] = {"subgroupShuffle", "subgroupShuffleUp", "subgroupShuffleDown", "subgroupShuffleXor"};
-            sprintf(t, "%s(%s, uint(%s))", fn[mode], R(a), bv);
+            static const char *const fn[2][4] = {{"subgroupShuffle", "subgroupShuffleUp", "subgroupShuffleDown", "subgroupShuffleXor"},
+                                                 {"warpShuffle", "warpShuffleUp", "warpShuffleDown", "subgroupShuffleXor"}};
+            sprintf(t, "%s(%s, uint(%s))", fn[maxwell_wide_groups][mode], R(a), bv);
             set_reg(c, d, t);
         } else if (mode == 3) {
             bool quad = bits(w, 28, 1) && bits(w, 20, 5) < 4;
@@ -2802,9 +2805,23 @@ static void glsl_rewrite(Ctx *c, Str *o, const char *src) {
         const char *rep = id;
         for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
             if (!strcmp(id, map[i][0])) { rep = map[i][1]; break; }
+        if (maxwell_wide_groups && !strcmp(id, "lane")) rep = "(gl_SubgroupInvocationID & 31u)";
         sp(o, "%s", rep);
     }
 }
+
+// maxwell_wide_groups: the game's shaders know a group ("warp") of 32 threads. Where the GPU may run more together (AMD:
+// 64), each 32 of them are one: the lane within it, its own word of a ballot, shuffles within it (an xor below 32 stays
+// in it by itself). Without: threads 32-63 took the first 32's ballot for theirs, and the lighting's lists - one append
+// a group, each thread's place in it counted from the ballot - lost lights: squares of the battle arena dark (issue #21).
+static const char glsl_wide[] =
+    "uint warpBallot(bool v) { return subgroupBallot(v)[gl_SubgroupInvocationID >> 5]; }\n"
+    "bool warpAll(bool v) { return warpBallot(!v) == 0u; }\n"
+    "bool warpAny(bool v) { return warpBallot(v) != 0u; }\n"
+    "bool warpAllEqual(bool v) { uint y = warpBallot(v), n = warpBallot(!v); return y == 0u || n == 0u; }\n"
+    "uint warpShuffle(uint v, uint l) { return subgroupShuffle(v, (gl_SubgroupInvocationID & ~31u) | (l & 31u)); }\n"
+    "uint warpShuffleUp(uint v, uint d) { return warpShuffle(v, gl_SubgroupInvocationID - d); }\n"
+    "uint warpShuffleDown(uint v, uint d) { return warpShuffle(v, gl_SubgroupInvocationID + d); }\n";
 
 static const char glsl_prelude[] =
     "#version 460\n"
@@ -2937,12 +2954,13 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         layer_out = key->layer_attr - 0x80;
     bool tex_arrays = false;  // (bindless texture arrays, indexed per pixel)
     for (int i = 0; i < info->ntex; i++) tex_arrays |= info->tex[i].count > 1;
-    if (layer_out >= 0 || tex_arrays || c->uses_vote)  // (#extension before the prelude's functions)
-        sp(&s, "#version 460\n%s%s%s%s", layer_out >= 0 ? "#extension GL_ARB_shader_viewport_layer_array : require\n" : "",
+    bool wide = maxwell_wide_groups && (c->uses_vote || (c->body.buf && strstr(c->body.buf, "warpShuffle")));
+    if (layer_out >= 0 || tex_arrays || c->uses_vote || wide)  // (#extension before the prelude's functions)
+        sp(&s, "#version 460\n%s%s%s%s%s", layer_out >= 0 ? "#extension GL_ARB_shader_viewport_layer_array : require\n" : "",
            tex_arrays ? "#extension GL_EXT_nonuniform_qualifier : require\n" : "",
-           c->uses_vote ? "#extension GL_KHR_shader_subgroup_vote : require\n"
-                          "#extension GL_KHR_shader_subgroup_ballot : require\n" : "",
-           glsl_prelude + strlen("#version 460\n"));
+           c->uses_vote || wide ? "#extension GL_KHR_shader_subgroup_vote : require\n"
+                                  "#extension GL_KHR_shader_subgroup_ballot : require\n" : "",
+           glsl_prelude + strlen("#version 460\n"), wide ? glsl_wide : "");
     else if (!(lib && stage == STAGE_GEOMETRY))  // (gs_lib: inside the host's source, after its prelude)
         sp(&s, "%s", glsl_prelude);
     for (int i = 0; i < 18; i++) {

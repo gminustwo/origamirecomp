@@ -4490,7 +4490,13 @@ static void gmem_grow(void) {
 // inside them use that copy, and a shader that stores gets the ranges copied back to the heap right after it (the
 // game alternates its buffer sets per frame: the CPU isn't writing them meanwhile). Accesses outside the table use
 // the heap as before. LARECOMP_VK_GMEM_FAST=0: no copy (empty table: everything goes to the heap, the old behaviour).
+// A large buffer stays in the heap: the lighting writes its tiles' light lists into one of 16 MB (a little of it, and
+// stores across PCIe don't wait), and reads its lights from 50 KB. Copied in and back, the 16 MB cost more than they
+// saved: at 4K in Overlook Tower 1F the lighting took 1.8 ms on an RTX 5090 with everything copied, 0.9 with the small
+// ones only and 11 with none (2026-12-19); on an RTX 3070 Laptop (PCIe 4.0 x8) the copies alone were 5-9 ms, 48 fps
+// with them and 70 with none (bombasticbarry's discussion #15).
 #define GFAST_SIZE (32ull << 20)
+#define GFAST_RANGE_MAX (1ull << 20)
 static VkBuffer gfast_buf;
 static VmaAllocation gfast_mem;
 static uint32_t gmap_tab[(GMAP_MAX + 1) * 4];  // this dispatch's table (stage_set copies it into binding 20)
@@ -4539,6 +4545,9 @@ static void gfast_prepare(VkCommandBuffer cb) {
     for (int i = 0; i < 16; i++) {  // heap offsets of the bound storage buffers, 256-aligned
         uint64_t a = st.sbuf[5][i].addr, sz = st.sbuf[5][i].size;
         if (!a || !sz || a < HEAP_BASE + gmem_base || a - HEAP_BASE + sz > gmem_base + gmem_size) continue;
+        static uint64_t most;  // (test) LARECOMP_GFAST_MAX=<bytes>: another limit (0x2000000: everything, as before)
+        if (!most) most = getenv("LARECOMP_GFAST_MAX") ? strtoull(getenv("LARECOMP_GFAST_MAX"), NULL, 0) : GFAST_RANGE_MAX;
+        if (sz > most) continue;
         uint64_t lo = (a - HEAP_BASE) & ~255ull, hi = (a - HEAP_BASE + sz + 255) & ~255ull;
         if (lo < gmem_base) lo = gmem_base;
         if (hi > gmem_base + gmem_size) hi = gmem_base + gmem_size;
