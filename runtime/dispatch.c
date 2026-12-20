@@ -1,5 +1,6 @@
 // Guest address -> recompiled function lookup, and host (HLE) function registry.
 #include <pthread.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -131,6 +132,50 @@ GuestFn dispatch_lookup(uint64_t addr) {
     return NULL;
 }
 
+// The middle of a function: fine if the function containing it is resumable (tools/gen.py). Sets Cpu.resume.
+static GuestFn resume_lookup(Cpu *c, uint64_t pc) {
+    for (int t = 0; t < GAME_NMODULES; t++) {
+        FnTable *ft = &tables[t];
+        if (pc < ft->lo || !ft->count) continue;
+        uint64_t lo = 0, hi = ft->count;  // last function starting at or before pc
+        while (hi - lo > 1) {
+            uint64_t mid = (lo + hi) / 2;
+            if (ft->addrs[mid] <= pc) lo = mid;
+            else hi = mid;
+        }
+        if (ft->addrs[lo] <= pc && ft->resumable[lo]) {
+            c->resume = pc;
+            return ft->fns[lo];
+        }
+    }
+    return NULL;
+}
+
+// ------------------------------------------------------------------ the game's setjmp / longjmp
+// The SDK's JPEG code (and its font code) ends an encode that failed with a longjmp to the setjmp at its start: the
+// picture of a save slot that doesn't fit its 24 KB at quality 90 is encoded again at 87, 84... that way. Guest calls
+// are host calls, so the host's frames have to go too: each setjmp call's caller continues inside rt_setjmp, and the
+// jump back to it (longjmp's last instruction: the saved address, with the saved sp) unwinds the host to there.
+typedef struct SetjmpFrame { struct SetjmpFrame *up; uint64_t pc, sp; jmp_buf host; } SetjmpFrame;
+static __thread SetjmpFrame *t_setjmp;  // this thread's live ones, innermost first
+
+void rt_setjmp(Cpu *c, GuestFn save) {
+    SetjmpFrame s = {.up = t_setjmp, .pc = c->x[30], .sp = c->sp};
+    save(c);  // the game's own: its registers into its jmp_buf, 0 in x0
+    (void)!setjmp(s.host);  // (a longjmp comes back here, the registers as the game's longjmp restored them)
+    t_setjmp = &s;  // (the ones inside it are gone)
+    GuestFn rest = dispatch_lookup(s.pc);
+    if (!rest) rest = resume_lookup(c, s.pc);
+    if (!rest) FATAL("setjmp: no function at %llx to go on in\n", (unsigned long long)s.pc);
+    rest(c);  // the rest of the caller, to its return
+    t_setjmp = s.up;
+}
+
+static void guest_longjmp(Cpu *c) {
+    for (SetjmpFrame *s = t_setjmp; s; s = s->up)
+        if (s->pc == c->pc && s->sp == c->sp) longjmp(s->host, 1);
+}
+
 // Small direct-mapped cache in front of the binary search
 #define DCACHE 4096
 static __thread struct { uint64_t addr; GuestFn fn; } dcache[DCACHE];
@@ -148,22 +193,10 @@ static GuestFn dispatch_slow(Cpu *c) {
     }
     for (int i = 0; i < override_count; i++)
         if (overrides[i].addr == pc) return overrides[i].fn;
+    guest_longjmp(c);
     GuestFn f = dispatch_lookup(pc);
-    if (!f) {  // the middle of a function: fine if the function containing it is resumable (tools/gen.py)
-        for (int t = 0; t < GAME_NMODULES; t++) {
-            FnTable *ft = &tables[t];
-            if (pc < ft->lo || !ft->count) continue;
-            uint64_t lo = 0, hi = ft->count;  // last function starting at or before pc
-            while (hi - lo > 1) {
-                uint64_t mid = (lo + hi) / 2;
-                if (ft->addrs[mid] <= pc) lo = mid;
-                else hi = mid;
-            }
-            if (ft->addrs[lo] <= pc && ft->resumable[lo]) {
-                c->resume = pc;
-                return ft->fns[lo];  // (not cached: the next jump here sets resume again)
-            }
-        }
+    if (!f) {
+        if ((f = resume_lookup(c, pc))) return f;  // (not cached: the next jump here sets resume again)
         uint64_t off;
         const char *s = loader_symbol_at(c->x[30], &off);
         FATAL("no function at %llx (lr=%llx %s+%llx)\n", pc, c->x[30], s ? s : "?", off);

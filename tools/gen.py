@@ -20,7 +20,7 @@ from unicorn import arm64_const as A
 from analyze import eh_frame_functions
 import capstone as _capstone
 from lifter import Insn, Lifter, Unsupported, bits, emit_asm_batch, hx, sext
-from nso import Nso, R_AARCH64_RELATIVE
+from nso import Nso, R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT, R_AARCH64_RELATIVE
 
 SCRATCH_MEM = 0x7300000000
 _CS = _capstone.Cs(_capstone.CS_ARCH_ARM64, _capstone.CS_MODE_ARM)
@@ -55,9 +55,38 @@ class Module:
         self.eh = sorted(base + a for a in eh_frame_functions(n))  # real function starts (unwind info)
         self.unresolved_split = set()  # computed jumps that may land in a later piece (logged)
         self.resumable = set()  # pieces that can be entered at any instruction (see emit_function)
+        self.setjmp = self.setjmp_entries()  # the module's setjmp and the PLT stubs that call it
 
     def in_text(self, a):
         return self.lo <= a < self.hi and a % 4 == 0
+
+    def setjmp_entries(self):
+        """Addresses a `bl` calls setjmp at: the function itself and its PLT stubs (adrp x16 / ldr x17, [x16, #n] /
+        add / br x17). What follows such a call is run by the runtime (emit_call), so a longjmp can come back to it."""
+        n, names = self.nso, {'setjmp', '_setjmp', '__setjmp'}
+        out = {self.base + value for name, info, shndx, value, size in n.syms if shndx and name in names}
+        slots = {off for off, typ, sym, add in n.relocs
+                 if typ in (R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT) and n.syms[sym][0] in names}
+        for i in range(len(self.words) - 3 if slots else 0):
+            adrp, ldr = self.words[i], self.words[i + 1]
+            if (adrp & 0x9F00001F) != 0x90000010 or (ldr & 0xFFC003FF) != 0xF9400211 or self.words[i + 3] != 0xD61F0220:
+                continue
+            pages = ((adrp >> 5) & 0x7FFFF) << 2 | ((adrp >> 29) & 3)
+            if pages & (1 << 20):
+                pages -= 1 << 21
+            at = n.text[0] + i * 4
+            if (at & ~0xFFF) + (pages << 12) + ((ldr >> 10) & 0xFFF) * 8 in slots:
+                out.add(self.base + at)
+        return out
+
+    def emit_call(self, t, a, refs):
+        """C for the `bl` at a to t, a function of this module. setjmp returns twice, which a C function the guest's
+        calls are lowered to can't: runtime/dispatch.c rt_setjmp calls it, then runs the rest of this function (entered
+        at the next instruction: its piece is resumable) to its return, again from there after each longjmp."""
+        refs.add(t)
+        if t in self.setjmp:
+            return f'c->x[30] = {hx(a + 4)}; rt_setjmp(c, {fname(t)}); return;'
+        return f'c->x[30] = {hx(a + 4)}; {fname(t)}(c);'
 
     def real_start(self, pc, entry):
         """Start of the real function holding pc (unwind info), or the piece's entry if that is earlier."""
@@ -428,8 +457,7 @@ class Module:
         if k == 'bl':
             t = ins.target
             if self.in_text(t):
-                refs.add(t)
-                return [f'c->x[30] = {hx(a + 4)}; {fname(t)}(c);']
+                return [self.emit_call(t, a, refs)]
             return [f'c->x[30] = {hx(a + 4)}; c->pc = {hx(t)}; rt_dispatch(c);']
         if k == 'blr':
             return [f'c->pc = {ins.target}; c->x[30] = {hx(a + 4)}; rt_dispatch(c);']
@@ -521,8 +549,7 @@ class Module:
             elif k == 'bl':
                 t = ins.target
                 if self.in_text(t):
-                    refs.add(t)
-                    out.append(f'    c->x[30] = {hx(a + 4)}; {fname(t)}(c);')
+                    out.append('    ' + self.emit_call(t, a, refs))
                 else:
                     out.append(f'    c->x[30] = {hx(a + 4)}; c->pc = {hx(t)}; rt_dispatch(c);')
             elif k == 'blr':
@@ -661,6 +688,11 @@ def main():
         while i < len(order) and order[i] < hi:
             m.resumable.add(order[i])
             i += 1
+    for i, w in enumerate(m.words if m.setjmp else ()):  # (after a setjmp call: emit_call)
+        a = m.lo + i * 4
+        if (w & 0xFC000000) == 0x94000000 and a + sext26(w) * 4 in m.setjmp:
+            m.resumable.add(order[bisect.bisect_right(order, a + 4) - 1])
+            m.stats['setjmp_calls'] += 1
     print(f'{args.name}: {len(m.resumable)} resumable functions', file=sys.stderr)
     print(f'{args.name}: {len(starts)} boundaries, {len(entries)} functions, {rounds} rounds, {dict(m.stats)}, '
           f'{time.time() - t0:.0f}s', file=sys.stderr)
