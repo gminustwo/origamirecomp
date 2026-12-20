@@ -232,7 +232,8 @@ typedef struct TexBackend {
     bool shared;  // listed in the share table under key
     struct { uint64_t addr, stride; uint32_t target, scalable, width, height, depth, levels, format, samples; } key;
     struct TexBackend *share_next;
-    bool hdr;             // one of the game's sRGB targets, made RGBA16F for HDR output (textures.c hdr_target)
+    bool hdr_pic;         // the picture after the game's tone curve (exec.c hdr_note_pass)
+    bool hdr;             // ... made RGBA16F for HDR output (textures.c hdr_target)
     bool movie;           // a movie's frames are decoded into it (runtime/hle/movie.c: renderer_upload_rgba)
     int16_t glyph;        // one of the game's button prompt icons (runtime/hle/glyphs.c): its id + 1, else 0
     int8_t glyph_font;    // a font's glyph sheets with button glyphs (glyphs.c glyph_font_match): its id + 1, else 0
@@ -288,7 +289,7 @@ void vk_hdr_shot_convert(const VkSpan *s, uint8_t *rgba, uint32_t *w, uint32_t *
 void vk_hdr_shot_check(const VkSpan *s, uint32_t w, uint32_t h);
 VkPipeline vk_hdr_pipeline(const char *vs, const char *fs, VkFormat fmt, bool blend);
 void vk_hdr_draw(VkCommandBuffer cb, VkPipeline p, VkImageView src, const float pc[16]);
-bool hdr_patch_tonemap(char **src);
+bool hdr_patch_shader(char **src);
 
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);

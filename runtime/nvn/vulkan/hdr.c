@@ -1,15 +1,16 @@
-// HDR output (Video tab "HDR"). The game renders its scene in floating point and tonemaps it into an 8-bit sRGB
-// target (the shader patched below), on which its visor effects, anti-aliasing and HUD then draw; that target is what
-// it presents. With HDR on:
-// - the game's full-size sRGB render targets are RGBA16F instead (textures.c hdr_target): linear either way, so what
-//   the game draws and blends there is the same, and values past 1 survive;
-// - its tonemapper's shoulder goes on past paper white towards the display's peak (hdr_patch_tonemap);
+// HDR output (Video tab "HDR"). The game renders its 3D in floating point, tone-maps it into a 10-bit target (linear
+// light), copies that into its picture, also 10 bits, smooths its edges (FXAA), draws its 2D over it and draws the whole
+// into the sRGB image it presents. With HDR on:
+// - those targets are RGBA16F instead (textures.c hdr_target; found by following the picture from the tone curve on:
+//   exec.c hdr_note_pass), linear as they were - so what the game draws and blends there is the same, and values past 1
+//   survive;
+// - the tone curve's shoulder rises to the display's peak (hdr_patch_shader);
 // - a frame is drawn into a linear FP16 composite, 1.0 = the HUD's white (the game's image, then the overlay menu,
 //   drawn as SDR into an image of its own and laid over at that white), and written to the HDR swapchain at the end:
 //   scRGB (FP16, linear, 1.0 = 80 nits) or HDR10 (BT.2020 primaries, PQ). device.c vk_frame_begin / vk_frame_end.
-// - HUD brightness (issue #92): the HUD's white is paper white times its percent (vk_hdr_ui_nits), and the patched
-//   tonemapper scales the world by paper white over that (vk_hdr_scene_gain), so the world stays at paper white while
-//   what the game draws after its tonemapper - the HUD, the visor, its menus, movies - and the overlay menu follow.
+// - HUD brightness: the HUD's white is paper white times its percent (vk_hdr_ui_nits), and the patched tone curve
+//   scales the world by paper white over that (vk_hdr_scene_gain), so the world stays at paper white while what the
+//   game draws after it - the HUD, its menus and text - and the overlay menu follow.
 // - SMAA and FSR (exec.c post_process) run on a PQ-encoded copy, in RGBA16F images.
 #include <math.h>
 #include <stdlib.h>
@@ -228,7 +229,7 @@ void vk_hdr_menu_end(VkCommandBuffer cb) {
 }
 
 // device.c vk_frame_end: the composite (its rendering ended) into the swapchain image (in COLOR_ATTACHMENT_OPTIMAL),
-// in its colour space
+// in its color space
 void vk_hdr_frame_finish(VkCommandBuffer cb, VkImageView sc_view) {
     vk_full_barrier(cb);
     begin_in(cb, sc_view, g_vk.sc_format, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, g_vk.sc_extent, VK_ATTACHMENT_LOAD_OP_DONT_CARE, NULL);
@@ -333,84 +334,72 @@ void vk_hdr_shot_check(const VkSpan *s, uint32_t w, uint32_t h) {
     LOG("[hdr] shot: the window image (%s) - brightest %.0f nits\n", g_vk.hdr_out == HDR_OUT_SCRGB ? "scRGB" : "HDR10", peak);
 }
 
-// ------------------------------------------------------------------ the game's tonemapper
-// The tonemap pass (one shader: the scene, sampler2D t0, and two colour LUTs, sampler3D t1 / t2): per channel the
-// exposed scene colour x goes through a curve - a toe below cb3[2].z, a line, a shoulder from cb3[2].w,
-// u = x * cb3[3].y + cb3[3].z, y = u / (u + 1) * cb3[3].x + cb3[3].w, which flattens out at white -, and y (a
-// gamma-like encoding: shown as is, it looks washed out) indexes the LUTs (t1 at y * cb3[4].y + cb3[4].x), which give
-// the graded linear colour. Patched: the LUT coordinates are kept; at the end, for the brightest channel past the
-// shoulder's start, x is recovered from y (the shoulder inverted) and taken on by a shoulder of the same value and
-// slope there that rises, in linear light, to the peak over paper white (rscale[64].z) instead of 1 - the graded
-// colour scaled by how much brighter that is. Below the shoulder nothing changes; with HDR off (0) neither does
-// anything else.
-// Then Wide color (rscale[64].w, 0..1; 0 with HDR off): the game's colors are all inside BT.709 (sRGB textures, the
-// scene in R11G11B10). The color's channels are taken as BT.2020's - as a wide-gamut screen shows an ordinary
-// picture nothing corrects, Unreal's "ExpandGamut" - at its own luminance, mixed in by the amount times how saturated
-// it is (p: 0 gray, 1 on BT.709's edge, a channel at 0; full from p 0.4). Grays stay gray, the brightness stays, hues
-// move a little (green and red the most), nothing goes past BT.2020's edge (a color on BT.709's edge lands on it at
-// 100%; the display shows what of it it can). (Moving colors along their own hue instead reached P3's edge after ~10%
-// more saturation at most - P3 is wider between hues - and in a jungle scene changed almost nothing; DCI-P3's
-// primaries at 100% were too little to notice on the user's HDR TV, 2026-11-14.) The scene only: the
-// HUD and visor draw on it afterwards with their own colors. Past BT.709 is a channel below 0 in the game's RGBA16F
-// targets; SMAA / FSR / DLSS take a BT.2020 PQ copy, and the output keeps it (shaders.c).
-// Last, HUD brightness's scale for the world (rscale[64].y; 0 = none): the image's 1.0 is the HUD's white then.
+// ------------------------------------------------------------------ the game's tone curve
+// The tone-mapping passes (one shader and a few variants: a vignette, a tint) put the exposed scene color x through Gran
+// Turismo's curve, per channel: a toe below cb7[0].z, a line, and from S0 = cb7[1].y a shoulder
+//   P - (P - S1) * exp(CP * (x - S0)),  P = cb7[0].x, P - S1 = cb7[1].z, CP = cb7[1].w = -slope / (P - S1)
+// that nears P, above white - and is then cut off at white (saturate, and the 10-bit target). Patched, with HDR on (rscale[64].z:
+// the display's peak over paper white) P is that peak, the rest of the shoulder made to leave the line at S0 as before:
+// up to there nothing changes, and what was cut off (hdr_sat: no more) has room to the display's brightest. With HDR off
+// (0) the curve is the game's, to the bit.
+// Then, for the world only (the 2D is drawn over it later, with its own colors), both 0 with HDR off:
+// - Wide color (rscale[64].w, 0..1): the game's colors are all inside BT.709. The color's channels are taken as BT.2020's
+//   - as a wide-gamut screen shows an ordinary picture nothing corrects, Unreal's "ExpandGamut" - at its own luminance,
+//   mixed in by the amount times how saturated it is (p: 0 gray, 1 on BT.709's edge; full from p 0.4). Grays stay gray,
+//   the brightness stays, hues move a little, nothing goes past BT.2020's edge. Past BT.709 is a channel below 0.
+// - HUD brightness's scale (rscale[64].y): the image's 1.0 is the HUD's white then, the world stays at paper white.
 static const char k_tm_funcs[] =
-    "float pr_srgb(float y) { return y <= 0.04045f ? y / 12.92f : pow((y + 0.055f) / 1.055f, 2.4f); }\n"
-    "float pr_dsrgb(float y) { return y <= 0.04045f ? 1.0f / 12.92f : 2.4f / 1.055f * pow((y + 0.055f) / 1.055f, 1.4f); }\n"
-    "float pr_hdr_gain(vec3 yc, float hk) {\n"
-    "  vec3 y = (yc - as_f(cb3[4][0])) / as_f(cb3[4][1]);\n"
-    "  float m = max(y.x, max(y.y, y.z));\n"
-    "  float A = as_f(cb3[3][0]), k = as_f(cb3[3][1]), c = as_f(cb3[3][2]), B = as_f(cb3[3][3]), x0 = as_f(cb3[2][3]);\n"
-    "  float u0 = x0 * k + c, s0 = u0 / (u0 + 1.0f) * A + B;\n"
-    "  if (!(hk > 1.0f) || !(m > s0) || A <= 0.0f || k <= 0.0f) return 1.0f;\n"
-    "  float q = clamp((m - B) / A, 0.0f, 0.999999f), x = (q / (1.0f - q) - c) / k;\n"
-    "  float l0 = pr_srgb(s0), d0 = pr_dsrgb(s0) * A * k / ((u0 + 1.0f) * (u0 + 1.0f));\n"
-    "  float t = max(x - x0, 0.0f) * d0, room = max(hk - l0, 1e-3f);\n"
-    "  float lh = l0 + t / (1.0f + t / room), ls = pr_srgb(min(m, 1.0f));\n"
-    "  return ls > 1e-5f ? max(lh / ls, 1.0f) : 1.0f;\n"
+    "float hdr_tm(int i) {\n"
+    "  float P = as_f(cb7[0][0]), d = as_f(cb7[1][2]), k = as_f(cb7[1][3]), hk = rscale[64][2];\n"
+    "  if (hk > 0.0f && d > 0.0f) { float s1 = P - d, e = max(hk - s1, 0.1f); k *= d / e; d = e; P = s1 + e; }\n"
+    "  return i == 0 ? P : i == 1 ? d : k;\n"
     "}\n"
-    "vec3 pr_widen(vec3 c, float k) {\n"
-    "  float y = dot(c, vec3(0.2126f, 0.7152f, 0.0722f));\n"
+    "float hdr_sat(float v) { return rscale[64][2] > 0.0f ? (isnan(v) ? 0.0f : max(v, 0.0f)) : saturate(v); }\n"
+    "vec3 hdr_world(vec3 c) {\n"
+    "  if (rscale[64][1] > 0.0f) c *= rscale[64][1];\n"
+    "  float w = rscale[64][3], y = dot(c, vec3(0.2126f, 0.7152f, 0.0722f));\n"
     "  float p = y > 1e-6f ? 1.0f - min(c.x, min(c.y, c.z)) / y : 0.0f;\n"
-    "  if (!(k > 0.0f) || !(p > 0.0f) || p > 1.0f) return c;\n"
+    "  if (!(w > 0.0f) || !(p > 0.0f) || p > 1.0f) return c;\n"
     "  vec3 e = mat3(1.6604910f, -0.1245505f, -0.0181508f, -0.5876411f, 1.1328999f, -0.1005789f, -0.0728499f, -0.0083494f, 1.1187297f) * c;\n"
     "  float ye = dot(e, vec3(0.2126f, 0.7152f, 0.0722f));\n"
     "  if (ye > 1e-6f) e *= y / ye;\n"
-    "  return mix(c, e, k * smoothstep(0.0f, 0.4f, p));\n"
+    "  return mix(c, e, w * smoothstep(0.0f, 0.4f, p));\n"
     "}\n";
+static char *put(char *p, const char *s, size_t n) { memcpy(p, s, n); return p + n; }
 
-bool hdr_patch_tonemap(char **src) {
-    char *s = *src;
-    if (!strstr(s, "uniform sampler2D t0;") || !strstr(s, "uniform sampler3D t1;") || !strstr(s, "uniform sampler3D t2;") ||
-        !strstr(s, "uniform RScale") || !strstr(s, "cb3[4][1]") || !strstr(s, "cb3[3][1]") || !strstr(s, "texture(t2, vec3("))
-        return false;
-    const char *lut = strstr(s, "    { vec4 t = texture(t1, vec3(as_f(r");
-    const char *out = strstr(s, "  c0[0] = as_f(r0);");
-    const char *mainp = strstr(s, "void main() {\n");
-    if (!lut || !out || !mainp || lut > out) return false;
-    char ra[8], rb[8], rc[8];
-    if (sscanf(lut, "    { vec4 t = texture(t1, vec3(as_f(%7[r0-9]), as_f(%7[r0-9]), as_f(%7[r0-9])));", ra, rb, rc) != 3) return false;
-    char keep[96], apply[512];
-    snprintf(keep, sizeof keep, "    pr_lut = vec3(as_f(%s), as_f(%s), as_f(%s));\n", ra, rb, rc);
-    snprintf(apply, sizeof apply,
-             "  { float g = pr_hdr_gain(pr_lut, rscale[64][2]);  // (OrigamiRecomp HDR: runtime/nvn/vulkan/hdr.c)\n"
-             "    if (rscale[64][1] > 0.0f) g *= rscale[64][1];\n"
-             "    vec3 pr_c = pr_widen(vec3(as_f(r0), as_f(r1), as_f(r2)) * g, rscale[64][3]);\n"
-             "    r0 = as_u(pr_c.x); r1 = as_u(pr_c.y); r2 = as_u(pr_c.z); }\n");
-    static const char decl[] = "  vec3 pr_lut = vec3(0.0f);\n";
-    size_t n = strlen(s), cap = n + sizeof k_tm_funcs + sizeof decl + strlen(keep) + strlen(apply) + 16;
-    char *d = malloc(cap), *p = d;
-    size_t a = (size_t)(mainp - s), b = (size_t)(lut - s), c = (size_t)(out - s), ml = strlen("void main() {\n");
-    memcpy(p, s, a), p += a;                                         // ... up to main
-    memcpy(p, k_tm_funcs, sizeof k_tm_funcs - 1), p += sizeof k_tm_funcs - 1;
-    memcpy(p, s + a, ml), p += ml;                                   // void main() {
-    memcpy(p, decl, sizeof decl - 1), p += sizeof decl - 1;
-    memcpy(p, s + a + ml, b - a - ml), p += b - a - ml;              // ... up to the first LUT lookup
-    memcpy(p, keep, strlen(keep)), p += strlen(keep);
-    memcpy(p, s + b, c - b), p += c - b;                             // ... up to the outputs
-    memcpy(p, apply, strlen(apply)), p += strlen(apply);
-    memcpy(p, s + c, n - c + 1);                                     // the outputs, the rest
-    free(*src);
-    *src = d;
-    return true;
+// A fragment shader's GLSL, patched when it's the tone curve
+bool hdr_patch_shader(char **src) {
+    const char *s = *src, *mainp = strstr(s, "void main() {\n");
+    if (!mainp || !strstr(s, "uniform sampler2D t0;")) return false;
+    size_t n = strlen(s);
+    static const char out0[] = "  c0[0] = as_f(r0);";
+    const char *out = strstr(mainp, out0);
+    bool tone = out && strstr(mainp, "0x3fb8aa3bu") && strstr(mainp, "cb3[9][0]") && strstr(mainp, "cb7[0][0]") &&
+                strstr(mainp, "cb7[1][1]") && strstr(mainp, "cb7[1][2]") && strstr(mainp, "cb7[1][3]") && !strstr(s, "uniform sampler2D t1;");
+    if (!tone) return false;
+    {   // (its three constants through hdr_tm, the curve's result through hdr_sat, the outputs through hdr_world)
+        static const struct { const char *from, *to; } k[3] = {
+            {"cb7[0][0]", "as_u(hdr_tm(0))"}, {"cb7[1][2]", "as_u(hdr_tm(1))"}, {"cb7[1][3]", "as_u(hdr_tm(2))"}};
+        static const char decl[] = "layout(std140, set = 1, binding = 18) uniform RScale { vec4 rscale[65]; };\n";
+        static const char world[] = "  { vec3 w = hdr_world(vec3(as_f(r0), as_f(r1), as_f(r2))); r0 = as_u(w.x); r1 = as_u(w.y); r2 = as_u(w.z); }\n";
+        char *d = malloc(n + sizeof decl + sizeof k_tm_funcs + sizeof world + 64 * 16), *p = d;
+        p = put(p, s, (size_t)(mainp - s));
+        if (!strstr(s, "uniform RScale")) p = put(p, decl, sizeof decl - 1);
+        p = put(p, k_tm_funcs, sizeof k_tm_funcs - 1);
+        int swaps = 0;
+        for (const char *q = mainp; *q;) {
+            int i = 0;
+            while (i < 3 && strncmp(q, k[i].from, 9)) i++;
+            if (i < 3 && swaps < 64) p = put(p, k[i].to, strlen(k[i].to)), q += 9, swaps++;
+            else if (!strncmp(q, "saturate(fma(", 13)) p = put(p, "hdr_sat(fma(", 12), q += 13;  // (the toe's are of products)
+            else {
+                if (q == out) p = put(p, world, sizeof world - 1);
+                *p++ = *q++;
+            }
+        }
+        *p = 0;
+        free(*src);
+        *src = d;
+        return true;
+    }
 }

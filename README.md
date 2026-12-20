@@ -45,7 +45,8 @@ screen).
 - Compact textures (Advanced tab): the game's ASTC textures, which most PC graphics cards can't read, kept as BC7 - a
   quarter of the memory of unpacking them. On by default for integrated graphics such as the Steam Deck's, whose
   memory is shared with the system, and for graphics cards with less than 5 GB of their own
-- HDR on HDR displays, with peak brightness, paper white and HUD brightness settings
+- HDR, on a display with HDR turned on: flames, lamps and paper in bright sun go past white, up to the display's peak,
+  with settings for peak brightness, paper white, HUD brightness and wider colors (F1 menu, Video tab)
 - The game's button prompts drawn for your controller - Xbox, PlayStation, Switch, or keyboard and mouse - following
   your bindings, in the game's own style (F1 menu, Controls tab: Button icons; Auto follows what you used last)
 - Full keyboard, mouse and controller rebinding; stick dead zones

@@ -712,12 +712,15 @@ static const char *builtin_src(const char *name, int *stage) {
                "void main() {\n"
                "  vec3 c = texelFetch(t, ivec2(gl_FragCoord.xy), 0).rgb;\n"
                "  if (pc.a.x > 0.5) c = srgb_dec(c);\n"
+               "  if (pc.a.z > 0.5) c = max(c, 0.0);\n"
                "  o = vec4(pq_enc(max(to2020 * c, 0.0) * pc.a.y), 1.0);\n"
                "}\n";
     }
     // The game's image into the frame's composite (linear, 1.0 = the HUD's white), with present.vert. m.x: what its
     // texels are - 0 linear, 1 sRGB-encoded bytes, 2 PQ (hdr_encode, SMAA / FSR); m.y: the HUD's white, nits; m.z: 1 =
-    // into an SDR window image instead, sRGB-encoded (a frame of linear texels that goes out as SDR after all).
+    // into an SDR window image instead, sRGB-encoded (a frame of linear texels that goes out as SDR after all). m.w (and
+    // hdr_encode's a.z): 1 = Wide color is off, no channel below 0 - the game's sharpening goes there at edges, which its
+    // 10-bit picture cut off.
     // Kept inside BT.2020, so Wide color's colors (hdr.c) stay as they are: linear BT.709 with a channel below 0.
     if (!strcmp(name, "present_hdr.frag")) {
         *stage = STAGE_FRAGMENT;
@@ -731,11 +734,15 @@ static const char *builtin_src(const char *name, int *stage) {
                "  if (pc.m.x > 1.5) c = from2020 * (pq_dec(c) / pc.m.y);\n"
                "  else if (pc.m.x > 0.5) c = srgb_dec(c);\n"
                "  c = from2020 * max(to2020 * c, 0.0);\n"
+               "  if (pc.m.w > 0.5) c = max(c, 0.0);\n"
                "  if (pc.m.z > 0.5) { c = clamp(c, 0.0, 1.0); c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }\n"
                "  o = vec4(c, 1.0);\n"
                "}\n";
     }
-    // The overlay menu's image (premultiplied, sRGB-encoded, the window's size) over the composite at paper white
+    // The overlay menu's image (premultiplied, sRGB-encoded, the window's size) over the composite at paper white. Without
+    // HDR it is blended in sRGB values: c + (1 - a) * what's under it. In linear light that is about the color as it is on
+    // black, over what's under it times (1 - a) to the curve's power - times (1 - a) itself, a lamp brighter than white
+    // shone through the menu's panels
     if (!strcmp(name, "hdr_ui.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
@@ -743,7 +750,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec4 o;\n" HDR_FUNCS
                "void main() {\n"
                "  vec4 u = texelFetch(t, ivec2(gl_FragCoord.xy), 0);\n"
-               "  o = u.a > 0.0 ? vec4(srgb_dec(clamp(u.rgb / u.a, 0.0, 1.0)) * u.a, u.a) : vec4(0.0);\n"
+               "  o = vec4(srgb_dec(clamp(u.rgb, 0.0, 1.0)), 1.0 - pow(1.0 - clamp(u.a, 0.0, 1.0), 2.4));\n"
                "}\n";
     }
     // The composite into the HDR swapchain. m.x: 1 scRGB (linear BT.709, 1.0 = 80 nits), 2 HDR10 (BT.2020, PQ),
