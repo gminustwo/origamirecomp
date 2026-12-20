@@ -613,14 +613,16 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
 #undef COMPAT_OFF
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
-    {   // (Advanced tab: the GPU's clocks held at their top - turbo.c, which follows the setting by itself)
-        extern void vk_turbo_start(void);
-        vk_turbo_start();
-    }
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
     vk_compat_load();
     if (dlss_exts) dlss_init(g_vk.inst, g_vk.phys, g_vk.dev, (void *)vkGetInstanceProcAddr, (void *)vkGetDeviceProcAddr);
     if (fsr_feat) fsr_init(g_vk.inst, g_vk.phys, g_vk.dev, (void *)vkGetDeviceProcAddr);
+    // (after FSR's start: its thread makes a Vulkan device of its own, and RivaTuner Statistics Server's layer locked up
+    // when that met FSR's vkGetDeviceProcAddr - the start screen hung in 4 of 7 starts: discussion #15)
+    {   // (Advanced tab: the GPU's clocks held at their top - turbo.c, which follows the setting by itself)
+        extern void vk_turbo_start(void);
+        vk_turbo_start();
+    }
 
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .vulkanApiVersion = g_vk.api};
