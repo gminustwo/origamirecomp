@@ -495,6 +495,27 @@ static void script_step_hooks_init(void) {
     hooked = true;
 }
 
+// (test) LARECOMP_PICTURE_LIMIT=<bytes>: less room for a save slot's picture (a JPEG, 24 KB at most) than the game
+// gives, so it doesn't fit anywhere: the encoder fails by longjmp (runtime/dispatch.c rt_setjmp) and the game tries a
+// lower quality. 0: the game's own room. Either way each try is logged.
+static GuestFn g_picture_encode;
+static uint64_t g_picture_limit;
+static void rt_picture_encode(Cpu *c) {  // (encoder, &size, out, room, ...) -> 0, -65: doesn't fit
+    uint64_t size = c->x[1], room = c->x[3], sp = c->sp, x19 = c->x[19], x29 = c->x[29];
+    if (g_picture_limit && g_picture_limit < room) c->x[3] = room = g_picture_limit;
+    g_picture_encode(c);
+    LOG("[picture] room for %llu bytes: %d, %llu bytes; registers %s\n", (unsigned long long)room, (int32_t)c->x[0],
+        (unsigned long long)(c->x[0] ? 0 : LD64(size)), c->sp == sp && c->x[19] == x19 && c->x[29] == x29 ? "kept" : "CHANGED");
+}
+
+static void picture_hook_init(void) {
+    const char *e = getenv("LARECOMP_PICTURE_LIMIT");
+    if (!e || g_picture_encode) return;
+    g_picture_limit = strtoull(e, NULL, 0);
+    uint64_t a = loader_find_symbol("_ZN2nn5image11JpegEncoder6EncodeEPmPvmS3_mPNS0_11ExifBuilderE");
+    if (a && (g_picture_encode = dispatch_lookup(a))) hle_override(a, rt_picture_encode, "JpegEncoder::Encode");
+}
+
 // A script's pad native loading a byte or word of the repeat / trigger / release words (thread: the script thread):
 // as it is, or - on the frame a script waiting for its next 30 FPS frame goes on - with the presses of the frames it
 // waited through.
@@ -766,6 +787,7 @@ bool widescreen_allowed(void) { return g_settings.aspect == ASPECT_UNLOCKED && !
 bool game_temporal_upscalers(void) { return false; }
 
 void game_hooks_init(void) {  // (each boot, after dispatch_init)
+    picture_hook_init();
     extern void motion_hooks_init(void);  // runtime/hle/motion.c
     motion_hooks_init();
     script_step_hooks_init();
